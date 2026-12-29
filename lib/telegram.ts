@@ -1,5 +1,5 @@
 import { sleep, telegramToken } from "./config";
-import type { TelegramChunk } from "./document";
+import { escapeHtml, splitPlain, withFooter, type TelegramChunk } from "./document";
 
 export interface Button {
   text: string;
@@ -29,6 +29,7 @@ export class TelegramError extends Error {
   constructor(
     public readonly code: number,
     message: string,
+    public readonly reason: "unchanged" | "parse" | "other" = "other",
   ) {
     super(message);
     this.name = "TelegramError";
@@ -88,7 +89,13 @@ export async function telegram<T = unknown>(
       await sleep(1000 * (attempt + 1));
       continue;
     }
-    throw new TelegramError(code, `Telegram ${method} failed (${code})`);
+    const description = body.description ?? "";
+    const reason = /message is not modified/i.test(description)
+      ? "unchanged"
+      : /parse entities|can't parse|unsupported start tag/i.test(description)
+        ? "parse"
+        : "other";
+    throw new TelegramError(code, `Telegram ${method} failed (${code})`, reason);
   }
   throw new TelegramError(0, `Telegram ${method} failed`);
 }
@@ -105,6 +112,7 @@ export interface Messenger {
   ): Promise<void>;
   answer(callbackId: string, text?: string): Promise<void>;
   typing(chatId: number): Promise<void>;
+  edit?(chatId: number, messageId: number, chunk: TelegramChunk, keyboard?: Keyboard): Promise<void>;
 }
 
 function markup(keyboard?: Keyboard) {
@@ -141,10 +149,34 @@ export const messenger: Messenger = {
       }
     }
   },
+  async edit(chatId, messageId, chunk, keyboard) {
+    const payload = {
+      chat_id: chatId,
+      message_id: messageId,
+      text: chunk.html,
+      parse_mode: "HTML",
+      reply_markup: { inline_keyboard: keyboard ?? [] },
+      link_preview_options: { is_disabled: true },
+    };
+    try {
+      await telegram("editMessageText", payload);
+    } catch (error) {
+      if (error instanceof TelegramError && error.reason === "unchanged") return;
+      if (!(error instanceof TelegramError) || error.code !== 400) throw error;
+      if (error.reason === "parse") {
+        const { parse_mode: _mode, ...plain } = payload;
+        await telegram("editMessageText", { ...plain, text: chunk.text });
+        return;
+      }
+      // If the original message can no longer be edited, send the new view.
+      await messenger.rich(chatId, chunk, keyboard);
+    }
+  },
   async document(chatId, buffer, filename, caption, keyboard) {
     const form = new FormData();
     form.set("chat_id", String(chatId));
-    form.set("caption", caption);
+    form.set("caption", withFooter({ html: escapeHtml(caption), text: caption }).html);
+    form.set("parse_mode", "HTML");
     form.set(
       "document",
       new Blob([new Uint8Array(buffer)], {
@@ -174,12 +206,45 @@ export const messenger: Messenger = {
   },
 };
 
+export function signedMessenger(base: Messenger): Messenger {
+  async function sendRich(chatId: number, chunk: TelegramChunk, keyboard?: Keyboard) {
+    // Normal content is chunked before reaching this layer. This also guards
+    // any individual message that exceeds the limit after adding the footer.
+    if (withFooter(chunk).html.length <= 4096) {
+      await base.rich(chatId, withFooter(chunk), keyboard);
+      return;
+    }
+    const parts = splitPlain(chunk.text);
+    for (let i = 0; i < parts.length; i++) {
+      await base.rich(chatId, withFooter(parts[i]), i === parts.length - 1 ? keyboard : undefined);
+    }
+  }
+
+  const signed: Messenger = {
+    async send(chatId, text, keyboard) {
+      await sendRich(chatId, { html: escapeHtml(text), text }, keyboard);
+    },
+    rich: sendRich,
+    async document(chatId, buffer, filename, caption, keyboard) {
+      await base.document(chatId, buffer, filename, caption, keyboard);
+    },
+    answer: (...args) => base.answer(...args),
+    typing: (...args) => base.typing(...args),
+    async edit(chatId, messageId, chunk, keyboard) {
+      const content = withFooter(chunk);
+      if (base.edit) await base.edit(chatId, messageId, content, keyboard);
+      else await base.rich(chatId, content, keyboard);
+    },
+  };
+  return signed;
+}
+
 export const commands = [
-  { command: "start", description: "Start Capstone Generator" },
+  { command: "start", description: "Choose an industry and generate a capstone idea" },
+  { command: "random", description: "Get a random capstone idea immediately" },
   { command: "chapter1", description: "Write Chapter 1 step by step" },
-  { command: "idea", description: "Generate a capstone project idea" },
   { command: "download", description: "Download your latest Chapter 1 as Word" },
-  { command: "back", description: "Go back to the previous question" },
-  { command: "cancel", description: "Cancel the current conversation or draft" },
   { command: "help", description: "Show commands and help" },
+  { command: "cancel", description: "Cancel the current conversation or draft" },
+  { command: "back", description: "Go back to the previous question" },
 ];

@@ -4,21 +4,32 @@ A Telegram bot that helps Philippine IT and Information Systems students draft *
 
 Built with Next.js, TypeScript, and @google/genai.
 
+## Finding a capstone idea
+
+1. Send /start and select an industry.
+2. Choose a project type.
+3. Choose a tech stack or enter a custom one.
+
+You can go back between steps. Select **Random** at any step to let Gemini choose. To skip the selections entirely, send /random.
+
+Each idea includes a description, problem statements, objectives, key features, matching UN Sustainable Development Goals, a Chapter 1 starter, and a 3NF database schema showing tables, columns, primary keys, and foreign keys. From there, choose **Generate Full Chapter 1**, **Regenerate**, or **New Idea**. Generating the full chapter lets you enter your client and location or use the suggested client.
+
 ## Features
 
 - **Guided Chapter 1 writing:** answer four questions about your title, system and problem, client and location, and target users.
 - **Complete Chapter 1:** Introduction, Background of the Study, Statement of the Problem (general and specific), Objectives of the Study (general and specific), Significance of the Study, Scope and Limitations, and Definition of Terms (conceptual and operational).
 - **Word export:** download an editable .docx formatted in Times New Roman on A4 paper.
-- **Capstone ideas:** choose a sector or enter your own topic, then turn the generated idea into Chapter 1.
+- **Capstone ideas:** choose an industry, project type, and tech stack, request a random idea, or enter your own topic, then turn the generated idea into Chapter 1.
 - **Controls and limits:** back and cancel actions, per-user cooldown, daily limits, automatic retries, and a fallback Gemini model.
 
 ## Commands
 
 | Command | Description |
 | --- | --- |
-| /start | Show the welcome message, help, and main menu |
+| /start | Show the welcome message and start choosing an industry |
+| /random | Generate a completely random capstone idea immediately |
 | /chapter1 | Start or restart the Chapter 1 questionnaire |
-| /idea | Choose a sector and generate a capstone idea |
+| /idea | Choose an industry, project type, and tech stack |
 | /idea school library | Generate an idea for a custom topic |
 | /download | Download the latest saved Chapter 1 as a Word file |
 | /back | Return to the previous question |
@@ -130,7 +141,7 @@ npm run webhook:setup -- https://your-project.vercel.app
 npm run webhook:info
 ```
 
-The setup command also registers the bot's command menu. For local webhook testing, expose `npm run dev` through an HTTPS tunnel such as Cloudflare Tunnel and register the tunnel URL.
+The setup command also registers the bot's command menu. After updating a webhook deployment, rerun this command to refresh the command menu. Polling mode refreshes it automatically at startup. For local webhook testing, expose `npm run dev` through an HTTPS tunnel such as Cloudflare Tunnel and register the tunnel URL.
 
 ## Storage and privacy
 
@@ -153,6 +164,7 @@ User data expires after seven days of inactivity and is ignored after expiration
 ```text
 app/                   Website and Telegram webhook
 lib/bot.ts             Commands, conversation flow, and usage limits
+lib/choices.ts         Idea selection menus and inline keyboards
 lib/generator.ts       Gemini prompts, validation, and retries
 lib/document.ts        Telegram message formatting and Word export
 lib/store.ts           In-memory and Turso storage

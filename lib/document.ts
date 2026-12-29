@@ -9,15 +9,17 @@ import {
   TextRun,
 } from "docx";
 import type { CapstoneInput, Chapter, Idea } from "./types";
+import { sdgNames } from "./types";
 
 export interface Run {
   text: string;
   bold?: boolean;
   italics?: boolean;
+  code?: boolean;
 }
 
 export interface Block {
-  kind: "title" | "center" | "heading" | "subheading" | "paragraph" | "item";
+  kind: "title" | "center" | "heading" | "subheading" | "paragraph" | "item" | "code";
   runs: Run[];
 }
 
@@ -111,6 +113,7 @@ export function escapeHtml(text: string): string {
 function runHtml(run: Run): string {
   let text = escapeHtml(run.text);
   if (!text) return "";
+  if (run.code) return `<pre>${text}</pre>`;
   if (run.bold) text = `<b>${text}</b>`;
   if (run.italics) text = `<i>${text}</i>`;
   return text;
@@ -150,7 +153,8 @@ function splitBlock(block: Block, limit: number): Block[] {
     if (
       previous &&
       previous.bold === part.bold &&
-      previous.italics === part.italics
+      previous.italics === part.italics &&
+      previous.code === part.code
     ) {
       previous.text += piece;
     } else {
@@ -186,7 +190,18 @@ export interface TelegramChunk {
   text: string;
 }
 
-export function chunkBlocks(blocks: Block[], limit = 3900): TelegramChunk[] {
+export const DEVELOPER_FOOTER_HTML = '— Developed by <a href="https://github.com/devA1drin">devA1drin</a>';
+export const DEVELOPER_FOOTER_TEXT = "— Developed by devA1drin";
+export const MESSAGE_LIMIT = 3900 - 100;
+
+export function withFooter(chunk: { html: string; text: string }): { html: string; text: string } {
+  return {
+    html: chunk.html + "\n\n" + DEVELOPER_FOOTER_HTML,
+    text: chunk.text + "\n\n" + DEVELOPER_FOOTER_TEXT,
+  };
+}
+
+export function chunkBlocks(blocks: Block[], limit = MESSAGE_LIMIT): TelegramChunk[] {
   if (limit < 200 || limit > 4096) throw new Error("Invalid Telegram chunk limit");
   const chunks: TelegramChunk[] = [];
   let html = "";
@@ -231,7 +246,7 @@ export function chunkBlocks(blocks: Block[], limit = 3900): TelegramChunk[] {
   return chunks;
 }
 
-function splitPlain(text: string, limit = 3900): TelegramChunk[] {
+function splitPlain(text: string, limit = MESSAGE_LIMIT): TelegramChunk[] {
   return chunkBlocks(
     text
       .split(/\n{2,}/)
@@ -248,20 +263,69 @@ export function ideaBlocks(idea: Idea): Block[] {
     kind: "paragraph",
     runs: [{ text: `${name}: `, bold: true }, { text: clean(value) }],
   });
-  return [
+  const heading = (text: string): Block => ({
+    kind: "subheading",
+    runs: [{ text }],
+  });
+  const paragraph = (text: string): Block => ({
+    kind: "paragraph",
+    runs: [{ text: clean(text) }],
+  });
+  const bullets = (items: string[]): Block => ({
+    kind: "paragraph",
+    runs: [{ text: items.map((item) => "• " + unnumber(item)).join("\n") }],
+  });
+
+  const blocks: Block[] = [
     { kind: "heading", runs: [{ text: "💡 Capstone Idea" }] },
     { kind: "title", runs: [{ text: clean(idea.title) }] },
-    label("Sector", idea.sector),
-    label("Description", idea.description),
-    label("Client and Location", idea.client),
-    label("Target Users", idea.users),
-    { kind: "subheading", runs: [{ text: "Core Features" }] },
-    ...idea.features.map((feature): Block => ({
-      kind: "item",
-      runs: [{ text: `• ${unnumber(feature)}` }],
-    })),
-    label("Suggested Technologies", idea.technologies.join(", ")),
+    label("Industry", idea.sector),
   ];
+  if (idea.projectType) blocks.push(label("Project Type", idea.projectType));
+  blocks.push(
+    label("Description", idea.description),
+    label("Suggested Client and Location", idea.client),
+    label("Target Users", idea.users),
+  );
+  if (idea.problems?.length) blocks.push(heading("Statement of the Problem"), bullets(idea.problems));
+  if (idea.objectives?.length) blocks.push(heading("Objectives"), bullets(idea.objectives));
+  blocks.push(
+    heading("Key Features"),
+    bullets(idea.features),
+    label("Suggested Technologies", idea.technologies.join(", ")),
+  );
+  if (idea.sdgs?.length) {
+    blocks.push(heading("UN Sustainable Development Goals"));
+    for (const sdg of idea.sdgs) {
+      blocks.push({
+        kind: "paragraph",
+        runs: [
+          { text: `SDG ${sdg.number}: ${sdgNames[sdg.number - 1] ?? "Sustainable Development Goal"}`, bold: true },
+          { text: " — " + clean(sdg.relevance) },
+        ],
+      });
+    }
+  }
+  if (idea.chapterStarter?.length) {
+    blocks.push(heading("Chapter 1 Starter"), ...idea.chapterStarter.map(paragraph));
+  }
+  if (idea.database?.length) {
+    blocks.push(heading("3NF Database Schema (PK = primary key, FK = foreign key)"));
+    for (const table of idea.database) {
+      const lines = [clean(table.table)];
+      for (const column of table.columns) {
+        const keys: string[] = [];
+        if (column.primaryKey) keys.push("PK");
+        if (column.references !== "none") keys.push("FK -> " + clean(column.references));
+        lines.push(
+          "  " + clean(column.name) + " " + clean(column.type) +
+          (keys.length ? " [" + keys.join(", ") + "]" : ""),
+        );
+      }
+      blocks.push({ kind: "code", runs: [{ text: lines.join("\n"), code: true }] });
+    }
+  }
+  return blocks;
 }
 
 export async function buildDocx(input: CapstoneInput, chapter: Chapter): Promise<Buffer> {

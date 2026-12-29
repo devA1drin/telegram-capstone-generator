@@ -101,7 +101,7 @@ test("welcome, guided Chapter 1, Word delivery, and redownload", async () => {
     },
   });
   await f.send("/start");
-  assert.match(f.messages[0], /Welcome to Capstone Generator/);
+  assert.match(f.messages[0], /Welcome to Capstone Idea Generator/);
   await f.send("/chapter1");
   await f.send("x");
   assert.match(f.messages.at(-1)!, /more detail/);
@@ -168,8 +168,11 @@ test("idea can be converted into Chapter 1", async () => {
   const use = f.buttons().find((b) => b.startsWith("idea:use:"));
   assert.ok(use);
   await f.click(use!);
+  assert.match(f.messages.at(-1)!, /target client or beneficiary/);
   await updateState(123, (s) => { s.lastRequest = 0; });
-  await f.click("chapter:retry");
+  const suggested = f.buttons().find((b) => b.startsWith("client:use:"));
+  assert.ok(suggested);
+  await f.click(suggested!);
   assert.equal(f.documents.length, 1);
   assert.deepEqual((await getState(123)).chapterInput, input);
 });

@@ -14,8 +14,20 @@ import {
   userErrorMessage,
 } from "./generator";
 import { getState, updateState } from "./store";
-import { messenger, type Keyboard, type Messenger, type TelegramUpdate } from "./telegram";
-import type { CapstoneInput, UserState } from "./types";
+import { messenger, signedMessenger, type Keyboard, type Messenger, type TelegramUpdate } from "./telegram";
+import type { TelegramChunk } from "./document";
+import {
+  industries,
+  industryMenu,
+  projectMenu,
+  projectTypes,
+  randomSelection,
+  selectionSummary,
+  techMenu,
+  techStacks,
+  welcome,
+} from "./choices";
+import type { CapstoneInput, Idea, IdeaSelection, UserState } from "./types";
 
 export const questions = [
   {
@@ -48,17 +60,6 @@ export const questions = [
   },
 ] as const;
 
-const sectors = [
-  "Education",
-  "Healthcare",
-  "Agriculture",
-  "Government",
-  "Retail",
-  "Disaster Response",
-  "Environment",
-  "Tourism",
-];
-
 const home: Keyboard = [
   [
     { text: "📝 Write Chapter 1", callback_data: "chapter:new" },
@@ -75,9 +76,10 @@ const retryChapter: Keyboard = [
 
 export const HELP = [
   "Commands:",
-  "/start — Welcome message and main menu",
+  "/start — Choose an industry, project type, and tech stack",
+  "/random — Get a random capstone idea immediately",
   "/chapter1 — Write a complete Chapter 1 draft",
-  "/idea — Get a capstone idea (try /idea agriculture)",
+  "/idea — Choose selections or try /idea agriculture",
   "/download — Download your latest Chapter 1 as a Word file",
   "/back — Return to the previous question",
   "/cancel — Cancel your current conversation or generation",
@@ -144,9 +146,22 @@ export interface BotDependencies {
 }
 
 export function createBot(overrides: Partial<BotDependencies> = {}) {
-  const tg = overrides.telegram ?? messenger;
+  const tg = signedMessenger(overrides.telegram ?? messenger);
   const makeChapter = overrides.chapter ?? generateChapter;
   const makeIdea = overrides.idea ?? generateIdea;
+
+  async function present(
+    chatId: number,
+    message: TelegramChunk,
+    keyboard: Keyboard,
+    messageId?: number,
+  ) {
+    if (messageId !== undefined && tg.edit) {
+      await tg.edit(chatId, messageId, message, keyboard);
+    } else {
+      await tg.rich(chatId, message, keyboard);
+    }
+  }
 
   async function ask(userId: number, chatId: number) {
     const state = await getState(userId);
@@ -168,6 +183,8 @@ export function createBot(overrides: Partial<BotDependencies> = {}) {
       state.step = 0;
       state.answers = [];
       delete state.prefilled;
+      delete state.chapterDraft;
+      delete state.customStack;
       return false;
     });
     if (busy) {
@@ -181,10 +198,12 @@ export function createBot(overrides: Partial<BotDependencies> = {}) {
   async function cancel(userId: number, chatId: number) {
     const jobId = await updateState(userId, (state) => {
       const id = state.job?.id;
-      const hadWork = Boolean(id || state.step !== undefined || state.prefilled);
+      const hadWork = Boolean(id || state.step !== undefined || state.prefilled || state.customStack || state.chapterDraft);
       delete state.job;
       delete state.step;
       delete state.prefilled;
+      delete state.customStack;
+      delete state.chapterDraft;
       state.answers = [];
       return { id, hadWork };
     });
@@ -192,13 +211,27 @@ export function createBot(overrides: Partial<BotDependencies> = {}) {
     await tg.send(
       chatId,
       jobId.hadWork
-        ? "Cancelled. Send /chapter1 or /idea whenever you're ready."
-        : "There's nothing to cancel. Send /chapter1 or /idea to begin.",
+        ? "Cancelled. Send /start or /chapter1 whenever you're ready."
+        : "There's nothing to cancel. Send /start or /chapter1 to begin.",
       home,
     );
   }
 
   async function back(userId: number, chatId: number, expected?: number) {
+    const state = await getState(userId);
+    if (state.chapterDraft) {
+      await tg.send(chatId, "Enter the client and location, use the suggested client, or send /cancel.");
+      return;
+    }
+    if (state.customStack) {
+      const custom = state.customStack;
+      await updateState(userId, (current) => {
+        delete current.customStack;
+      });
+      const menu = techMenu(custom.industry, custom.projectType);
+      await tg.rich(chatId, menu.message, menu.keyboard);
+      return;
+    }
     const result = await updateState(userId, (state) => {
       if (state.step === undefined) return "none";
       if (expected !== undefined && expected !== state.step) return "stale";
@@ -239,12 +272,28 @@ export function createBot(overrides: Partial<BotDependencies> = {}) {
     chatId: number,
     kind: "chapter" | "idea",
     sector = "Any",
+    options: { selection?: IdeaSelection; messageId?: number } = {},
   ) {
     const reservation = await reserve(userId);
     if (!reservation.ok) {
       const state = await getState(userId);
-      const keyboard =
-        !active(state) && kind === "chapter" && state.input ? retryChapter : undefined;
+      const keyboard: Keyboard | undefined =
+        !active(state) && kind === "chapter" && state.input
+          ? retryChapter
+          : !active(state) && kind === "idea"
+            ? [[
+                { text: "Regenerate", callback_data: "idea:again" },
+                { text: "New Idea", callback_data: "idea:menu" },
+              ]]
+            : undefined;
+      if (!active(state) && kind === "idea") {
+        await updateState(userId, (current) => {
+          if (!active(current)) {
+            current.lastSector = sector;
+            current.lastSelection = options.selection;
+          }
+        });
+      }
       await tg.send(
         chatId,
         reservation.message +
@@ -267,13 +316,24 @@ export function createBot(overrides: Partial<BotDependencies> = {}) {
     let completed = false;
 
     try {
-      await tg.send(
-        chatId,
-        kind === "chapter"
-          ? "✍️ Writing your Chapter 1. This usually takes a minute or two. Send /cancel to stop."
-          : "💡 Thinking of a capstone idea for you…",
-        [[{ text: "✖️ Cancel", callback_data: `job:cancel:${id}` }]],
-      );
+      if (kind === "idea" && options.selection) {
+        await present(
+          chatId,
+          selectionSummary(options.selection),
+          [],
+          options.messageId,
+        );
+      } else {
+        await tg.send(
+          chatId,
+          kind === "chapter"
+            ? "✍️ Writing your Chapter 1. This usually takes a minute or two. Send /cancel to stop."
+            : "Generating your capstone idea...",
+          kind === "chapter"
+            ? [[{ text: "✖️ Cancel", callback_data: `job:cancel:${id}` }]]
+            : undefined,
+        );
+      }
       await tg.typing(chatId);
       indicator = setInterval(() => {
         void (async () => {
@@ -335,12 +395,14 @@ export function createBot(overrides: Partial<BotDependencies> = {}) {
       } else {
         const idea = await makeIdea(sector, initial.recentTitles, {
           signal: controller.signal,
+          ...(options.selection ? { selection: options.selection } : {}),
         });
         const ideaId = randomUUID().slice(0, 8);
         const saved = await updateState(userId, (state) => {
           if (state.job?.id !== id || controller.signal.aborted) return false;
           state.idea = { ...idea, id: ideaId };
           state.lastSector = sector;
+          state.lastSelection = options.selection;
           state.recentTitles = [...state.recentTitles, idea.title].slice(-10);
           delete state.job;
           return true;
@@ -355,10 +417,10 @@ export function createBot(overrides: Partial<BotDependencies> = {}) {
             chunks[i],
             i === chunks.length - 1
               ? [
-                  [{ text: "📝 Write Chapter 1 for This Idea", callback_data: `idea:use:${ideaId}` }],
+                  [{ text: "Generate Full Chapter 1", callback_data: `idea:use:${ideaId}` }],
                   [
-                    { text: "🔁 Another Idea", callback_data: "idea:again" },
-                    { text: "📂 Choose Sector", callback_data: "idea:menu" },
+                    { text: "Regenerate", callback_data: "idea:again" },
+                    { text: "New Idea", callback_data: "idea:menu" },
                   ],
                 ]
               : undefined,
@@ -384,7 +446,10 @@ export function createBot(overrides: Partial<BotDependencies> = {}) {
             : userErrorMessage(error),
           kind === "chapter"
             ? retryChapter
-            : [[{ text: "🔁 Try Again", callback_data: "idea:menu" }]],
+            : [[
+                  { text: "Regenerate", callback_data: "idea:again" },
+                  { text: "New Idea", callback_data: "idea:menu" },
+                ]],
         );
       }
     } finally {
@@ -393,36 +458,78 @@ export function createBot(overrides: Partial<BotDependencies> = {}) {
     }
   }
 
-  async function ideaMenu(chatId: number) {
-    const keyboard: Keyboard = [];
-    for (let i = 0; i < sectors.length; i += 2) {
-      keyboard.push(
-        sectors.slice(i, i + 2).map((sector, offset) => ({
-          text: sector,
-          callback_data: `idea:sector:${i + offset}`,
-        })),
-      );
-    }
-    keyboard.push([{ text: "🎲 Surprise Me", callback_data: "idea:random" }]);
-    await tg.send(
-      chatId,
-      "Choose a sector for your capstone idea, or send /idea followed by your own topic.\n\nExample: /idea school library",
-      keyboard,
-    );
+  async function ideaMenu(chatId: number, messageId?: number) {
+    await updateState(chatId, (state) => {
+      delete state.customStack;
+    });
+    await present(chatId, welcome, industryMenu(), messageId);
   }
 
-  async function startIdea(userId: number, chatId: number, sector: string) {
+  async function startIdea(
+    userId: number,
+    chatId: number,
+    sector: string,
+    selection?: IdeaSelection,
+    messageId?: number,
+  ) {
     const state = await getState(userId);
     if (state.step !== undefined || state.prefilled) {
       await tg.send(chatId, "You're currently writing Chapter 1. Finish answering the questions, or send /cancel before requesting an idea.");
       return;
     }
-    await runGeneration(userId, chatId, "idea", sector);
+    if (state.customStack) {
+      await updateState(userId, (current) => {
+        delete current.customStack;
+      });
+    }
+    await runGeneration(userId, chatId, "idea", sector, { selection, messageId });
+  }
+
+  async function finishClient(userId: number, chatId: number, draftId: string) {
+    const result = await updateState(userId, (state) => {
+      if (active(state)) return "busy";
+      if (!state.chapterDraft || state.chapterDraft.id !== draftId || !state.chapterDraft.input.client) {
+        return "stale";
+      }
+      state.input = state.chapterDraft.input;
+      delete state.chapterDraft;
+      delete state.step;
+      state.answers = [];
+      return "ok";
+    });
+    if (result === "ok") return runGeneration(userId, chatId, "chapter");
+    await tg.send(
+      chatId,
+      result === "busy"
+        ? "I'm still working on your previous request. Please wait or send /cancel."
+        : "That request is no longer active. Send /start to begin again.",
+    );
+  }
+
+  async function promptClient(userId: number, chatId: number) {
+    const state = await getState(userId);
+    const draft = state.chapterDraft;
+    if (!draft) return;
+    const suggested = draft.input.client;
+    const keyboard: Keyboard = [];
+    if (suggested) {
+      keyboard.push([{ text: "Use Suggested Client", callback_data: "client:use:" + draft.id }]);
+    }
+    keyboard.push([{ text: "Cancel", callback_data: "flow:cancel" }]);
+    await tg.send(
+      chatId,
+      `Generate Full Chapter 1\n\n${draft.input.title}\n\nWho is your target client or beneficiary, and where are they located?\n\n` +
+      (suggested
+        ? `Suggested: ${suggested}\n\nType your own client and location, or use the suggestion below.\n\n`
+        : "") +
+      "Send /cancel anytime to stop.",
+      keyboard,
+    );
   }
 
   async function retry(userId: number, chatId: number) {
     const state = await getState(userId);
-    if (state.step !== undefined) {
+    if (state.step !== undefined || state.chapterDraft) {
       await tg.send(chatId, "Please finish your current questionnaire, or send /cancel.");
       return;
     }
@@ -468,16 +575,22 @@ export function createBot(overrides: Partial<BotDependencies> = {}) {
       const args = (match?.[2] ?? "").trim();
       switch (command) {
         case "start": {
-          const name = message.from.first_name?.slice(0, 80);
-          await tg.send(
-            chatId,
-            `👋 ${name ? "Hello, " + name : "Hello"}! Welcome to Capstone Generator.\n\nI help Philippine IT and Information Systems students draft Chapter 1 of their capstone and find project ideas.\n\n${HELP}\n\nStart with /chapter1 if you already have a topic, or /idea if you need one.`,
-            home,
-          );
-          const state = await getState(userId);
-          if (state.step !== undefined) await ask(userId, chatId);
+          // Return to the main menu. An active generation continues unless cancelled.
+          await updateState(userId, (state) => {
+            if (!active(state)) {
+              delete state.step;
+              delete state.prefilled;
+              delete state.chapterDraft;
+              delete state.customStack;
+              state.answers = [];
+            }
+          });
+          await tg.rich(chatId, welcome, industryMenu());
           return;
         }
+        case "random":
+          await startIdea(userId, chatId, "Any", { ...randomSelection });
+          return;
         case "help":
           await tg.send(chatId, HELP, home);
           return;
@@ -506,6 +619,37 @@ export function createBot(overrides: Partial<BotDependencies> = {}) {
           await tg.send(chatId, "I don't recognize that command. Send /help to see the available commands.");
           return;
       }
+    }
+
+    const pending = await getState(userId);
+    if (!active(pending) && pending.customStack) {
+      if (!text || text.length < 2 || text.length > 150) {
+        await tg.send(chatId, "Please type your tech stack as text, using 2 to 150 characters. Send /cancel to stop.");
+        return;
+      }
+      const custom = pending.customStack;
+      await updateState(userId, (state) => {
+        delete state.customStack;
+      });
+      const selection: IdeaSelection = {
+        industry: industries[custom.industry],
+        projectType: projectTypes[custom.projectType],
+        techStack: text.replace(/\s+/g, " "),
+      };
+      await startIdea(userId, chatId, selection.industry, selection);
+      return;
+    }
+    if (!active(pending) && pending.chapterDraft) {
+      if (!text || text.length < 3 || text.length > 300) {
+        await tg.send(chatId, "Please type the client and location as text, using 3 to 300 characters.");
+        return;
+      }
+      const draftId = pending.chapterDraft.id;
+      await updateState(userId, (state) => {
+        if (state.chapterDraft?.id === draftId) state.chapterDraft.input.client = text;
+      });
+      await finishClient(userId, chatId, draftId);
+      return;
     }
 
     const result = await updateState(userId, (state) => {
@@ -548,7 +692,7 @@ export function createBot(overrides: Partial<BotDependencies> = {}) {
         ]);
         break;
       case "idle":
-        await tg.send(chatId, "Send /chapter1 to write your Chapter 1, or /idea to get a project idea.", home);
+        await tg.send(chatId, "Send /start to choose an industry for a capstone idea, /random for an immediate idea, or /chapter1 to write your Chapter 1.", home);
         break;
       case "invalid":
         await tg.send(chatId, result.message);
@@ -588,39 +732,111 @@ export function createBot(overrides: Partial<BotDependencies> = {}) {
       return;
     }
     if (data === "idea:menu") return ideaMenu(chatId);
-    if (data === "idea:random") return startIdea(userId, chatId, "Any");
+    if (data === "idea:random") return startIdea(userId, chatId, "Any", { ...randomSelection });
     if (data === "idea:again") {
       const state = await getState(userId);
-      return startIdea(userId, chatId, state.lastSector ?? "Any");
+      if (!state.lastSelection && !state.lastSector && !state.idea) {
+        return ideaMenu(chatId);
+      }
+      return startIdea(
+        userId,
+        chatId,
+        state.lastSector ?? "Any",
+        state.lastSelection,
+      );
     }
-    if (data.startsWith("idea:sector:")) {
-      const index = Number(data.split(":")[2]);
-      if (Number.isInteger(index) && sectors[index]) {
-        return startIdea(userId, chatId, sectors[index]);
+    if (data.startsWith("client:use:")) {
+      return finishClient(userId, chatId, data.slice("client:use:".length));
+    }
+    if (data.startsWith("pick:")) {
+      const state = await getState(userId);
+      if (active(state)) {
+        await tg.send(chatId, "I'm still working on your previous request. Please wait or send /cancel.");
+        return;
+      }
+      if (state.step !== undefined || state.prefilled || state.chapterDraft) {
+        await tg.send(chatId, "You're currently writing Chapter 1. Finish answering the questions, or send /cancel before requesting an idea.");
+        return;
+      }
+      const parts = data.split(":");
+      const index = (raw: string | undefined, size: number): number => {
+        if (raw === undefined || !/^\d+$/.test(raw)) return -1;
+        const value = Number(raw);
+        return value < size ? value : -1;
+      };
+      if (state.customStack) {
+        await updateState(userId, (current) => {
+          delete current.customStack;
+        });
+      }
+
+      if (parts[1] === "back" && parts[2] === "i") {
+        return ideaMenu(chatId, message.message_id);
+      }
+      if (
+        (parts[1] === "i" && parts.length === 3) ||
+        (parts[1] === "back" && parts[2] === "t" && parts.length === 4)
+      ) {
+        const industry = index(parts[parts[1] === "i" ? 2 : 3], industries.length);
+        if (industry >= 0) {
+          const menu = projectMenu(industry);
+          return present(chatId, menu.message, menu.keyboard, message.message_id);
+        }
+      } else if (parts[1] === "t" && parts.length === 4) {
+        const industry = index(parts[2], industries.length);
+        const type = index(parts[3], projectTypes.length);
+        if (industry >= 0 && type >= 0) {
+          const menu = techMenu(industry, type);
+          return present(chatId, menu.message, menu.keyboard, message.message_id);
+        }
+      } else if (parts[1] === "s" && parts.length === 5) {
+        const industry = index(parts[2], industries.length);
+        const type = index(parts[3], projectTypes.length);
+        const stack = index(parts[4], techStacks.length);
+        if (industry >= 0 && type >= 0 && stack >= 0) {
+          if (stack === techStacks.length - 1) {
+            await updateState(userId, (current) => {
+              current.customStack = { industry, projectType: type };
+            });
+            await tg.send(
+              chatId,
+              "Type the tech stack you want to use.\n\nExample: React + Node.js + PostgreSQL\n\nSend /cancel to stop.",
+              [[
+                { text: "Back to Tech Stack", callback_data: `pick:t:${industry}:${type}` },
+              ]],
+            );
+            return;
+          }
+          const selection: IdeaSelection = {
+            industry: industries[industry],
+            projectType: projectTypes[type],
+            techStack: techStacks[stack],
+          };
+          return startIdea(userId, chatId, selection.industry, selection, message.message_id);
+        }
       }
     }
     if (data.startsWith("idea:use:")) {
       const result = await updateState(userId, (state) => {
-        if (active(state)) return { kind: "busy" as const };
-        if (state.step !== undefined) return { kind: "flow" as const };
-        if (!state.idea || state.idea.id !== data.split(":")[2]) return { kind: "stale" as const };
-        const { title, description, client, users } = state.idea;
-        state.prefilled = { title, description, client, users };
-        return { kind: "ok" as const, input: state.prefilled };
+        if (active(state)) return "busy";
+        if (state.step !== undefined || state.chapterDraft) return "flow";
+        if (!state.idea || state.idea.id !== data.split(":")[2]) return "stale";
+        delete state.prefilled;
+        delete state.customStack;
+        state.chapterDraft = {
+          id: randomUUID().slice(0, 8),
+          input: chapterInputFromIdea(state.idea),
+        };
+        return "ok";
       });
-      if (result.kind === "ok") {
-        const p = result.input;
-        await tg.send(
-          chatId,
-          `Use this idea for Chapter 1?\n\nTitle: ${p.title}\n\nClient: ${p.client}\n\nUsers: ${p.users}\n\nThis will replace your previously saved Chapter 1. Send /chapter1 if you'd rather enter your own details, or /cancel to stop.`.slice(0, 4000),
-          [[{ text: "📝 Generate Chapter 1", callback_data: "chapter:retry" }]],
-        );
-      } else if (result.kind === "busy") {
+      if (result === "ok") {
+        await promptClient(userId, chatId);
+      } else if (result === "busy") {
         await tg.send(chatId, "I'm still working on your previous request. Please wait or send /cancel.");
-      } else if (result.kind === "flow") {
+      } else if (result === "flow") {
         await tg.send(chatId, "Finish your current questionnaire or send /cancel first.");
       } else {
-        await tg.send(chatId, "That idea is no longer available. Send /idea to get a new one.");
+        await tg.send(chatId, "That idea is no longer available. Send /start to get a new one.");
       }
       return;
     }
@@ -642,6 +858,22 @@ export function createBot(overrides: Partial<BotDependencies> = {}) {
         }
       }
     }
+  };
+}
+
+function chapterInputFromIdea(idea: Idea): CapstoneInput {
+  const details: string[] = [idea.description];
+  if (idea.problems?.length) details.push("Problems: " + idea.problems.join(" "));
+  if (idea.projectType || idea.problems) {
+    if (idea.projectType) details.push("Project type: " + idea.projectType + ".");
+    details.push("Key features: " + idea.features.join("; ") + ".");
+    details.push("Technologies: " + idea.technologies.join(", ") + ".");
+  }
+  return {
+    title: idea.title,
+    description: details.join("\n"),
+    client: idea.client?.trim() ?? "",
+    users: idea.users,
   };
 }
 

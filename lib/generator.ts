@@ -1,6 +1,6 @@
 import { GoogleGenAI } from "@google/genai";
 import { env, geminiKey, sleep } from "./config";
-import type { CapstoneInput, Chapter, Idea } from "./types";
+import type { CapstoneInput, Chapter, Idea, IdeaSelection } from "./types";
 
 export type Schema = Record<string, unknown>;
 
@@ -42,8 +42,34 @@ const ideaSchema = obj({
   client: str,
   users: str,
   sector: str,
+  projectType: str,
+  problems: list,
+  objectives: list,
   features: list,
   technologies: list,
+  sdgs: {
+    type: "array",
+    items: obj({
+      number: { type: "integer", minimum: 1, maximum: 17 },
+      relevance: str,
+    }),
+  },
+  chapterStarter: list,
+  database: {
+    type: "array",
+    items: obj({
+      table: str,
+      columns: {
+        type: "array",
+        items: obj({
+          name: str,
+          type: str,
+          primaryKey: { type: "boolean" },
+          references: str,
+        }),
+      },
+    }),
+  },
 });
 
 export type GenerationErrorKind =
@@ -84,6 +110,15 @@ export function userErrorMessage(error: unknown): string {
 export function conforms(value: unknown, schema: Schema): boolean {
   if (schema.type === "string") {
     return typeof value === "string" && value.trim().length > 0;
+  }
+  if (schema.type === "boolean") return typeof value === "boolean";
+  if (schema.type === "integer") {
+    return (
+      typeof value === "number" &&
+      Number.isInteger(value) &&
+      (typeof schema.minimum !== "number" || value >= schema.minimum) &&
+      (typeof schema.maximum !== "number" || value <= schema.maximum)
+    );
   }
   if (schema.type === "array") {
     return (
@@ -169,6 +204,7 @@ const defaultRequester: JsonRequester = async ({ model, prompt, schema, signal }
 };
 
 export interface GenerateOptions {
+  selection?: IdeaSelection;
   signal?: AbortSignal;
   request?: JsonRequester;
   retryDelayMs?: number;
@@ -298,23 +334,71 @@ Present the system as proposed, since the chapter is written before development.
   );
 }
 
+export function validDatabase(database: NonNullable<Idea["database"]>): boolean {
+  if (database.length < 2) return false;
+  const tables = new Map<string, Set<string>>();
+  for (const table of database) {
+    if (tables.has(table.table)) return false;
+    const columns = new Set(table.columns.map((column) => column.name));
+    if (columns.size !== table.columns.length) return false;
+    if (!table.columns.some((column) => column.primaryKey)) return false;
+    tables.set(table.table, columns);
+  }
+  for (const table of database) {
+    for (const column of table.columns) {
+      if (column.references === "none") continue;
+      const parts = column.references.split(".");
+      if (parts.length !== 2 || !tables.get(parts[0])?.has(parts[1])) return false;
+      const target = database.find((entry) => entry.table === parts[0]);
+      if (!target?.columns.find((entry) => entry.name === parts[1])?.primaryKey) return false;
+    }
+  }
+  return true;
+}
+
 export async function generateIdea(
   sector: string,
   recentTitles: string[] = [],
   options: GenerateOptions = {},
 ): Promise<Idea> {
-  const prompt = `Propose one practical, original capstone idea for Philippine BSIT or BSIS students that can be completed in one academic year.
-The user's preferred sector or topic is provided below as JSON. If it is "Any", choose a suitable Philippine community or organization.
-Sector or topic: ${JSON.stringify(sector)}
+  const selection = options.selection ?? {
+    industry: sector === "Any" ? "Random" : sector,
+    projectType: "Random",
+    techStack: "Random",
+  };
+  const prompt = `Propose one practical, original capstone project for Philippine BSIT or BSCS students that can be completed in one academic year. Industry may also be a custom topic.
+
+Selections (JSON): ${JSON.stringify(selection)}
+Follow every selection that is not "Random". For "Random", choose a suitable value that is compatible with the other selections.
 Avoid repeating or closely resembling these previous titles: ${JSON.stringify(recentTitles.slice(-10))}
 
-Return:
+Keep the whole response concise, around 900 to 1,300 words. Return:
 - title: a descriptive academic capstone title.
 - description: 2 to 3 sentences describing the problem and the proposed system.
 - client: a type of client or beneficiary and a plausible Philippine location. Do not claim an actual partnership.
 - users: the main user groups, separated by commas.
-- sector: the industry or sector.
-- features: 3 to 5 core features.
-- technologies: 3 to 5 suggested technologies.`;
-  return generateJson<Idea>(prompt, ideaSchema, options);
+- sector: the chosen industry or sector.
+- projectType: the chosen project type.
+- problems: 2 to 3 specific problem statements.
+- objectives: 3 specific objectives, each beginning with "To".
+- features: 4 to 5 key features.
+- technologies: 2 to 5 suggested technologies, matching the selected tech stack.
+- sdgs: 2 to 3 relevant United Nations Sustainable Development Goals. Give the official SDG number (1 to 17) and one sentence explaining why the project supports it.
+- chapterStarter: 2 paragraphs that can open Chapter 1 of the proposal, ending with the proposed system.
+- database: a relational schema in Third Normal Form with 4 to 6 tables.
+  Use snake_case names for tables and columns. Every table must have a primary key.
+  Use atomic columns and junction tables for many-to-many relationships.
+  Avoid repeating groups, partial dependencies, and transitive dependencies.
+  For each column, set primaryKey to true or false.
+  Set references to "table_name.column_name" if the column is a foreign key, otherwise set it to "none".
+  Every foreign key must refer to a primary key in this schema.
+  Use about 3 to 6 columns per table.`;
+  return generateJson<Idea>(
+    prompt,
+    ideaSchema,
+    options,
+    (idea) =>
+      Boolean(idea.database && validDatabase(idea.database)) &&
+      new Set(idea.sdgs?.map((sdg) => sdg.number)).size === idea.sdgs?.length,
+  );
 }

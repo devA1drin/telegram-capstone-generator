@@ -30,7 +30,8 @@ export default function Home() {
         </p>
       )}
       <ul>
-        <li><code>/start</code> — Learn how to use the bot</li>
+        <li><code>/start</code> — Choose an industry, project type, and tech stack</li>
+        <li><code>/random</code> — Get a random capstone idea</li>
         <li><code>/chapter1</code> — Draft your Chapter 1</li>
         <li><code>/idea</code> — Find a capstone project idea</li>
         <li><code>/cancel</code> — Stop the current conversation</li>
