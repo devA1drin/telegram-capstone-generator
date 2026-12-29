@@ -2,7 +2,7 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { after } from "next/server";
 import { handleUpdate } from "@/lib/bot";
 import { geminiKey, telegramToken, webhookSecret } from "@/lib/config";
-import { claimUpdate, persistentStorage } from "@/lib/store";
+import { claimUpdate, persistentStorage, storageBackend } from "@/lib/store";
 import type { TelegramUpdate } from "@/lib/telegram";
 
 export const runtime = "nodejs";
@@ -24,6 +24,7 @@ export async function GET() {
         telegram: Boolean(telegramToken()),
         gemini: Boolean(geminiKey()),
         persistentStorage: persistentStorage(),
+        storage: storageBackend(),
       },
     },
     { headers: { "Cache-Control": "no-store" } },

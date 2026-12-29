@@ -129,12 +129,21 @@ npm run webhook:delete
 npm run poll
 ```
 
-### Option 2: Vercel webhook
+### Option 2: Vercel webhook (recommended for 24/7 use)
 
-1. Import this repository into [Vercel](https://vercel.com).
-2. Add `TELEGRAM_BOT_TOKEN`, `GOOGLE_GENERATIVE_AI_API_KEY`, and, for reliable multi-step conversations, the Turso variables described below.
-3. Deploy. If your Vercel plan does not support the configured 300-second function duration, lower `maxDuration` in `app/api/telegram/route.ts` to a supported value.
-4. From your local project, with the same environment variables in `.env`, register the webhook:
+Vercel keeps the webhook available without running a server yourself. Use Supabase as the persistent store so conversations survive across serverless instances.
+
+1. Create a Supabase project, then run the SQL in [`supabase/migrations/20261229190000_capstone_storage.sql`](supabase/migrations/20261229190000_capstone_storage.sql) in the Supabase SQL editor. The migration creates `capstone_users` and `capstone_updates`, enables Row Level Security, and grants access only to the server.
+2. Import this repository into [Vercel](https://vercel.com). If the GitHub integration is connected, pushes to `main` deploy automatically. Otherwise deploy with `vercel --prod`.
+3. Add these Production environment variables:
+   - `TELEGRAM_BOT_TOKEN`
+   - `GOOGLE_GENERATIVE_AI_API_KEY`
+   - `SUPABASE_URL`
+   - `SUPABASE_SERVICE_ROLE_KEY` (preferred), or `SUPABASE_DB_URL` for the dedicated database role described below
+   - `TELEGRAM_WEBHOOK_SECRET` (a random string using letters, numbers, underscores, or hyphens)
+   - `TELEGRAM_BOT_USERNAME` (optional, for the website link)
+4. Deploy. `vercel.json` sets the function region to Singapore (`sin1`) and allows up to 300 seconds, which is the Hobby plan maximum. The webhook responds immediately and finishes generation afterwards, and duplicate Telegram deliveries are ignored by `update_id`.
+5. From your local project, with the same environment variables in `.env`, register the webhook:
 
 ```bash
 npm run webhook:setup -- https://your-project.vercel.app
@@ -145,7 +154,16 @@ The setup command also registers the bot's command menu. After updating a webhoo
 
 ## Storage and privacy
 
-By default, conversations and the latest draft are kept in memory. They are lost when the process restarts. On serverless hosts such as Vercel, different requests may reach different instances, so configure persistent storage for that deployment.
+Storage is chosen in this order:
+
+1. **Supabase service role** when `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` are set. This is the default for Vercel.
+2. **Supabase Postgres** when `SUPABASE_DB_URL` is set. Use this when the server connects with a dedicated database role through the Supabase pooler.
+3. **Turso** when `TURSO_DATABASE_URL` is set.
+4. **In-memory storage** otherwise. Conversations are lost when the process restarts, and serverless instances do not share memory.
+
+Never expose `SUPABASE_SERVICE_ROLE_KEY` or `SUPABASE_DB_URL` in client-side code. The tables have Row Level Security enabled and no policies for `anon` or `authenticated`, so only the server can read or write them.
+
+If you use a dedicated database role instead of the service role key, create it in SQL, grant the permissions listed at the end of the migration, and set `SUPABASE_DB_URL` to the pooler connection string for that role.
 
 To use Turso:
 
@@ -157,7 +175,7 @@ turso db tokens create telegram-capstone-generator
 
 Set the returned values as `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN`. The required tables are created automatically.
 
-User data expires after seven days of inactivity and is ignored after expiration. Expired database records are cleaned up periodically. Project details are sent to Google Gemini for generation, so users should not enter confidential or sensitive personal information.
+User data expires after seven days of inactivity and is ignored after expiration. Processed Telegram update IDs are kept for one day. Expired database records are cleaned up periodically. Cooldowns and daily limits are stored with each user's conversation. Project details are sent to Google Gemini for generation, so users should not enter confidential or sensitive personal information.
 
 ## Project structure
 
@@ -167,7 +185,8 @@ lib/bot.ts             Commands, conversation flow, and usage limits
 lib/choices.ts         Idea selection menus and inline keyboards
 lib/generator.ts       Gemini prompts, validation, and retries
 lib/document.ts        Telegram message formatting and Word export
-lib/store.ts           In-memory and Turso storage
+lib/store.ts           Supabase, Turso, and in-memory storage
+supabase/migrations/   Supabase tables for persistent bot storage
 lib/telegram.ts        Telegram Bot API client
 scripts/               Polling, webhook setup, and sample generation
 tests/                 Automated tests
