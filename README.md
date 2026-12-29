@@ -1,0 +1,174 @@
+# Telegram Capstone Generator
+
+A Telegram bot that helps Philippine IT and Information Systems students draft **Chapter 1** of their capstone project using Google Gemini. It works in private Telegram chats and sends both chat messages and an editable Microsoft Word document.
+
+Built with Next.js, TypeScript, and @google/genai.
+
+## Features
+
+- **Guided Chapter 1 writing:** answer four questions about your title, system and problem, client and location, and target users.
+- **Complete Chapter 1:** Introduction, Background of the Study, Statement of the Problem (general and specific), Objectives of the Study (general and specific), Significance of the Study, Scope and Limitations, and Definition of Terms (conceptual and operational).
+- **Word export:** download an editable .docx formatted in Times New Roman on A4 paper.
+- **Capstone ideas:** choose a sector or enter your own topic, then turn the generated idea into Chapter 1.
+- **Controls and limits:** back and cancel actions, per-user cooldown, daily limits, automatic retries, and a fallback Gemini model.
+
+## Commands
+
+| Command | Description |
+| --- | --- |
+| /start | Show the welcome message, help, and main menu |
+| /chapter1 | Start or restart the Chapter 1 questionnaire |
+| /idea | Choose a sector and generate a capstone idea |
+| /idea school library | Generate an idea for a custom topic |
+| /download | Download the latest saved Chapter 1 as a Word file |
+| /back | Return to the previous question |
+| /cancel | Cancel the questionnaire or an active generation |
+| /help | Show all commands |
+
+## Setup
+
+Requires **Node.js 22 or later** and npm.
+
+### 1. Create a Telegram bot
+
+1. Open [@BotFather](https://t.me/BotFather) in Telegram.
+2. Send /newbot.
+3. Choose a display name, such as **Capstone Generator**, and a unique username ending in **bot**.
+4. Copy the token BotFather provides. Keep it private.
+5. Create an API key in [Google AI Studio](https://aistudio.google.com/apikey).
+
+### 2. Install and configure
+
+```bash
+git clone https://github.com/devA1drin/telegram-capstone-generator.git
+cd telegram-capstone-generator
+npm install
+cp .env.example .env
+```
+
+On Windows PowerShell, use `Copy-Item .env.example .env` to copy the file.
+
+Open `.env` and fill in `TELEGRAM_BOT_TOKEN` and `GOOGLE_GENERATIVE_AI_API_KEY`. Never commit this file.
+
+### Environment variables
+
+| Variable | Required | Default | Description |
+| --- | --- | --- | --- |
+| TELEGRAM_BOT_TOKEN | Yes | — | Telegram bot token from BotFather |
+| GOOGLE_GENERATIVE_AI_API_KEY | Yes | — | Google Gemini API key |
+| GEMINI_MODEL | No | gemini-3.8-flash | Primary Gemini model |
+| GEMINI_FALLBACK_MODEL | No | gemini-3.5-flash-lite,gemini-3.1-flash-lite | Comma-separated fallback models, tried in order; leave empty to disable |
+| TELEGRAM_WEBHOOK_SECRET | No | Derived from bot token | Secret used to verify webhook requests. If set, use only letters, digits, underscores, and hyphens, and use the same value locally and on your host |
+| TELEGRAM_BOT_USERNAME | No | — | Bot username for the link on the landing page |
+| TURSO_DATABASE_URL | No | In-memory storage | Turso database URL for persistent conversations and usage limits |
+| TURSO_AUTH_TOKEN | No | — | Turso authentication token |
+| COOLDOWN_SECONDS | No | 15 | Minimum seconds between generations by the same user |
+| DAILY_AI_LIMIT | No | 20 | Generations per user per day, reset at midnight Philippine time; 0 disables the daily limit |
+| ALLOWED_TELEGRAM_USER_IDS | No | Everyone | Comma-separated numeric Telegram IDs allowed to use the bot |
+
+The alternative names `TELEGRAM_TOKEN` and `GEMINI_API_KEY` are also accepted when the primary variables are unset.
+
+## Run locally
+
+```bash
+npm run poll
+```
+
+Polling does not need a public URL. Once the terminal shows that the bot is running, open your bot in Telegram and send /start. Press Ctrl+C to stop it.
+
+To generate a sample Chapter 1 and Word document without sending anything to Telegram:
+
+```bash
+npm run demo
+```
+
+The sample is saved in the ignored `generated/` folder. This command makes a real Gemini API request.
+
+Other commands:
+
+```bash
+npm run dev          # Start the Next.js website and webhook server
+npm run build        # Build the production website
+npm start            # Serve the production website
+npm run typecheck
+npm test
+```
+
+## Deployment
+
+Use only one mode per bot: polling or a webhook. Registering a webhook disconnects polling, and polling cannot start while a webhook is registered unless you explicitly remove it.
+
+### Option 1: An always-running polling service
+
+This is the simplest deployment for one instance. Run `npm run poll` on Railway, Render, a VPS, or another Node.js host. If the host requires an HTTP port, set `PORT`; the polling process then serves a basic health endpoint on that port.
+
+Using Docker:
+
+```bash
+docker build -t telegram-capstone-generator .
+docker run --rm -p 3000:3000 --env-file .env -e PORT=3000 telegram-capstone-generator
+```
+
+A Render Blueprint is included as `render.yaml`. Render free web services sleep when idle, so use an always-on plan if you need the bot to respond continuously.
+
+If the bot previously used a webhook, switch it back with:
+
+```bash
+npm run webhook:delete
+npm run poll
+```
+
+### Option 2: Vercel webhook
+
+1. Import this repository into [Vercel](https://vercel.com).
+2. Add `TELEGRAM_BOT_TOKEN`, `GOOGLE_GENERATIVE_AI_API_KEY`, and, for reliable multi-step conversations, the Turso variables described below.
+3. Deploy. If your Vercel plan does not support the configured 300-second function duration, lower `maxDuration` in `app/api/telegram/route.ts` to a supported value.
+4. From your local project, with the same environment variables in `.env`, register the webhook:
+
+```bash
+npm run webhook:setup -- https://your-project.vercel.app
+npm run webhook:info
+```
+
+The setup command also registers the bot's command menu. For local webhook testing, expose `npm run dev` through an HTTPS tunnel such as Cloudflare Tunnel and register the tunnel URL.
+
+## Storage and privacy
+
+By default, conversations and the latest draft are kept in memory. They are lost when the process restarts. On serverless hosts such as Vercel, different requests may reach different instances, so configure persistent storage for that deployment.
+
+To use Turso:
+
+```bash
+turso db create telegram-capstone-generator
+turso db show telegram-capstone-generator --url
+turso db tokens create telegram-capstone-generator
+```
+
+Set the returned values as `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN`. The required tables are created automatically.
+
+User data expires after seven days of inactivity and is ignored after expiration. Expired database records are cleaned up periodically. Project details are sent to Google Gemini for generation, so users should not enter confidential or sensitive personal information.
+
+## Project structure
+
+```text
+app/                   Website and Telegram webhook
+lib/bot.ts             Commands, conversation flow, and usage limits
+lib/generator.ts       Gemini prompts, validation, and retries
+lib/document.ts        Telegram message formatting and Word export
+lib/store.ts           In-memory and Turso storage
+lib/telegram.ts        Telegram Bot API client
+scripts/               Polling, webhook setup, and sample generation
+tests/                 Automated tests
+```
+
+## Academic use
+
+Generated chapters are drafts. Review them with your adviser, follow your school's research manual, and support general statements with verified information.
+
+## Author
+
+**Aldrin Navarro ([devA1drin](https://github.com/devA1drin))**
+
+## License
+
+[MIT](LICENSE) © 2026 Aldrin Navarro.
