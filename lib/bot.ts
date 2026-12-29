@@ -316,6 +316,8 @@ export function createBot(overrides: Partial<BotDependencies> = {}) {
     let completed = false;
 
     try {
+      // A failed progress notice should not prevent generation.
+      try {
       if (kind === "idea" && options.selection) {
         await present(
           chatId,
@@ -333,6 +335,9 @@ export function createBot(overrides: Partial<BotDependencies> = {}) {
             ? [[{ text: "✖️ Cancel", callback_data: `job:cancel:${id}` }]]
             : undefined,
         );
+      }
+      } catch (error) {
+        logError("Progress notice", error);
       }
       await tg.typing(chatId);
       indicator = setInterval(() => {
