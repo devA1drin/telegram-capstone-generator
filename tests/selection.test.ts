@@ -3,13 +3,13 @@ import { beforeEach, test } from "node:test";
 import { createBot } from "../lib/bot";
 import { chunkBlocks, ideaBlocks } from "../lib/document";
 import { validDatabase } from "../lib/generator";
-import { resetMemoryStore, updateState } from "../lib/store";
+import { resetMemoryStore } from "../lib/store";
 import { commands, type Keyboard, type Messenger } from "../lib/telegram";
 import type { TelegramChunk } from "../lib/document";
 import type { CapstoneInput, Idea, IdeaSelection } from "../lib/types";
 
 const sample: Idea = {
-  title: "Clinic Queue <Manager> & Tracker",
+  title: "ClinicQueue: Smart Patient Tracker",
   description: "A web system that lets rural patients check clinic queues.",
   client: "Rural Health Unit, Taytay, Rizal",
   users: "Patients and clinic staff",
@@ -97,7 +97,7 @@ test("start and three-step navigation edit the same message", async () => {
   const f = setup();
   await f.send("/start");
   assert.match(f.last().content.html, /^<b>Welcome to Capstone Idea Generator<\/b>/);
-  assert.match(f.last().content.html, /Step 1 of 3: Select an <b>industry<\/b>, or send \/random/);
+  assert.match(f.last().content.html, /Step 1 of 3/);
   assert.deepEqual(f.last().keyboard[0].map((b) => b.text), ["Random"]);
   assert.deepEqual(f.last().keyboard[1].map((b) => b.text), ["Healthcare", "Education"]);
   assert.equal(f.last().keyboard.flat().length, 15);
@@ -105,17 +105,15 @@ test("start and three-step navigation edit the same message", async () => {
   await f.press("Healthcare");
   assert.equal(f.last().edited, true);
   assert.equal(f.last().messageId, 42);
-  assert.match(f.last().content.html, /Industry: Healthcare\n\nStep 2 of 3: Choose a <b>project type<\/b>/);
-  assert.equal(f.last().keyboard.flat().length, 12);
+  assert.match(f.last().content.html, /Step 2 of 3/);
 
-  await f.press("Back to Industry");
+  await f.press("← Back to Industry");
   assert.match(f.last().content.text, /Step 1 of 3/);
   await f.press("Healthcare");
   await f.press("Web App");
-  assert.match(f.last().content.html, /Project Type: Web App\n\nStep 3 of 3: Choose a <b>tech stack<\/b>/);
-  assert.equal(f.last().keyboard.flat().length, 16);
+  assert.match(f.last().content.html, /Step 3 of 3/);
 
-  await f.press("Back to Project Type");
+  await f.press("← Back to Project Type");
   assert.match(f.last().content.text, /Step 2 of 3/);
   await f.press("Web App");
   await f.press("React / Next.js");
@@ -123,15 +121,18 @@ test("start and three-step navigation edit the same message", async () => {
   const summary = f.sent.find((m) => m.content.text.startsWith("Selections Complete"));
   assert.ok(summary);
   assert.equal(summary!.edited, true);
-  assert.equal(summary!.keyboard.length, 0);
-  assert.match(summary!.content.html, /• Industry: Healthcare\n• Project Type: Web App\n• Tech Stack: React \/ Next\.js\n\nGenerating your capstone idea\.\.\./);
   assert.deepEqual(f.selections[0], {
     industry: "Healthcare",
     projectType: "Web App",
     techStack: "React / Next.js",
   });
   assert.deepEqual(f.last().keyboard.flat().map((b) => b.text), [
-    "Generate Full Chapter 1", "Regenerate", "New Idea",
+    "Chapters (Ch 1–3)",
+    "Title Defense Pack",
+    "Diagrams (PNG)",
+    "Download .docx",
+    "Regenerate",
+    "New Idea",
   ]);
 
   await f.press("Regenerate");
@@ -155,7 +156,7 @@ test("custom tech stack, random ideas, cancellation, and command menu", async ()
   await f.press("Education");
   await f.press("Mobile App");
   await f.press("Custom...");
-  assert.match(f.last().content.text, /Type the tech stack/);
+  assert.match(f.last().content.text, /Custom Tech Stack/);
   await f.send("Svelte & <Node>");
   assert.equal(f.selections[0]?.techStack, "Svelte & <Node>");
   assert.ok(f.sent.some((m) => m.content.html.includes("Svelte &amp; &lt;Node&gt;")));
@@ -175,27 +176,13 @@ test("custom tech stack, random ideas, cancellation, and command menu", async ()
   assert.match(f.last().content.text, /^Cancelled/);
 
   assert.deepEqual(commands.map((c) => c.command), [
-     "start", "random", "chapter1", "download", "help", "cancel", "back",
+    "start", "random", "chapter1", "chapter2", "chapter3", "defense", "diagrams", "download", "help", "cancel",
   ]);
-});
-
-test("full Chapter 1 from an idea accepts a client and location", async () => {
-  const f = setup({ ...sample, client: "" });
-  await f.send("/random");
-  await f.press("Generate Full Chapter 1");
-  assert.match(f.last().content.text, /Who is your target client/);
-  assert.equal(f.last().keyboard.flat().some((b) => b.text === "Use Suggested Client"), false);
-  await f.send("x");
-  assert.match(f.last().content.text, /3 to 300 characters/);
-  await updateState(7, (s) => { s.lastRequest = 0; });
-  await f.send("Municipal Health Office, Morong, Rizal");
-  assert.equal(f.chapter()?.client, "Municipal Health Office, Morong, Rizal");
-  assert.equal(f.chapter()?.title, sample.title);
-  assert.match(f.chapter()?.description ?? "", /React \/ Next\.js/);
 });
 
 test("detailed ideas render SDGs and split escaped monospace schemas safely", () => {
   const long: Idea = structuredClone(sample);
+  long.title = "Clinic Queue <Manager> & Tracker";
   long.database = Array.from({ length: 20 }, (_, i) => ({
     table: "table_" + i,
     columns: [

@@ -7,10 +7,17 @@ export interface Button {
 }
 export type Keyboard = Button[][];
 
+export interface TelegramUser {
+  id: number;
+  first_name?: string;
+  username?: string;
+  is_bot?: boolean;
+}
+
 export interface TelegramMessage {
   message_id: number;
   chat: { id: number; type: string };
-  from?: { id: number; first_name?: string; is_bot?: boolean };
+  from?: TelegramUser;
   text?: string;
 }
 
@@ -19,7 +26,7 @@ export interface TelegramUpdate {
   message?: TelegramMessage;
   callback_query?: {
     id: string;
-    from: { id: number; first_name?: string };
+    from: TelegramUser;
     message?: TelegramMessage;
     data?: string;
   };
@@ -69,8 +76,6 @@ export async function telegram<T = unknown>(
       body = await response.json();
     } catch {
       if (options.signal?.aborted) throw new Error("Telegram request aborted");
-      // Never log the request URL because it contains the bot token.
-      // Do not automatically repeat sends after a timeout: Telegram may have received them.
       if (method === "getUpdates" && attempt < 2) {
         await sleep(1000 * (attempt + 1));
         continue;
@@ -110,6 +115,13 @@ export interface Messenger {
     caption: string,
     keyboard?: Keyboard,
   ): Promise<void>;
+  photo?(
+    chatId: number,
+    buffer: Buffer,
+    filename: string,
+    caption: string,
+    keyboard?: Keyboard,
+  ): Promise<void>;
   answer(callbackId: string, text?: string): Promise<void>;
   typing(chatId: number): Promise<void>;
   edit?(chatId: number, messageId: number, chunk: TelegramChunk, keyboard?: Keyboard): Promise<void>;
@@ -117,6 +129,13 @@ export interface Messenger {
 
 function markup(keyboard?: Keyboard) {
   return keyboard ? { inline_keyboard: keyboard } : undefined;
+}
+
+function safeCaption(caption: string): string {
+  const full = withFooter({ html: escapeHtml(caption), text: caption }).html;
+  if (full.length <= 1024) return full;
+  const trimmed = caption.slice(0, 880).trimEnd() + "...";
+  return withFooter({ html: escapeHtml(trimmed), text: trimmed }).html;
 }
 
 export const messenger: Messenger = {
@@ -168,14 +187,13 @@ export const messenger: Messenger = {
         await telegram("editMessageText", { ...plain, text: chunk.text });
         return;
       }
-      // If the original message can no longer be edited, send the new view.
       await messenger.rich(chatId, chunk, keyboard);
     }
   },
   async document(chatId, buffer, filename, caption, keyboard) {
     const form = new FormData();
     form.set("chat_id", String(chatId));
-    form.set("caption", withFooter({ html: escapeHtml(caption), text: caption }).html);
+    form.set("caption", safeCaption(caption));
     form.set("parse_mode", "HTML");
     form.set(
       "document",
@@ -186,6 +204,15 @@ export const messenger: Messenger = {
     );
     if (keyboard) form.set("reply_markup", JSON.stringify(markup(keyboard)));
     await telegram("sendDocument", form, { timeoutMs: 45000 });
+  },
+  async photo(chatId, buffer, filename, caption, keyboard) {
+    const form = new FormData();
+    form.set("chat_id", String(chatId));
+    form.set("caption", safeCaption(caption));
+    form.set("parse_mode", "HTML");
+    form.set("photo", new Blob([new Uint8Array(buffer)], { type: "image/png" }), filename);
+    if (keyboard) form.set("reply_markup", JSON.stringify(markup(keyboard)));
+    await telegram("sendPhoto", form, { timeoutMs: 45000 });
   },
   async answer(callbackId, text) {
     try {
@@ -208,8 +235,6 @@ export const messenger: Messenger = {
 
 export function signedMessenger(base: Messenger): Messenger {
   async function sendRich(chatId: number, chunk: TelegramChunk, keyboard?: Keyboard) {
-    // Normal content is chunked before reaching this layer. This also guards
-    // any individual message that exceeds the limit after adding the footer.
     if (withFooter(chunk).html.length <= 4096) {
       await base.rich(chatId, withFooter(chunk), keyboard);
       return;
@@ -228,6 +253,10 @@ export function signedMessenger(base: Messenger): Messenger {
     async document(chatId, buffer, filename, caption, keyboard) {
       await base.document(chatId, buffer, filename, caption, keyboard);
     },
+    async photo(chatId, buffer, filename, caption, keyboard) {
+      if (base.photo) await base.photo(chatId, buffer, filename, caption, keyboard);
+      else await base.document(chatId, buffer, filename, caption, keyboard);
+    },
     answer: (...args) => base.answer(...args),
     typing: (...args) => base.typing(...args),
     async edit(chatId, messageId, chunk, keyboard) {
@@ -240,11 +269,14 @@ export function signedMessenger(base: Messenger): Messenger {
 }
 
 export const commands = [
-  { command: "start", description: "Choose an industry and generate a capstone idea" },
-  { command: "random", description: "Get a random capstone idea immediately" },
-  { command: "chapter1", description: "Write Chapter 1 step by step" },
-  { command: "download", description: "Download your latest Chapter 1 as Word" },
-  { command: "help", description: "Show commands and help" },
-  { command: "cancel", description: "Cancel the current conversation or draft" },
-  { command: "back", description: "Go back to the previous question" },
+  { command: "start", description: "Main menu — choose industry, type, and stack" },
+  { command: "random", description: "Generate a random capstone idea" },
+  { command: "chapter1", description: "Generate Chapter 1 (or guided step-by-step)" },
+  { command: "chapter2", description: "Generate Chapter 2 (RRL & IPO Framework)" },
+  { command: "chapter3", description: "Generate Chapter 3 (Methodology)" },
+  { command: "defense", description: "Generate Title Defense Pack" },
+  { command: "diagrams", description: "Generate Flowchart, DFD, ERD & UML PNGs" },
+  { command: "download", description: "Download Word (.docx) files" },
+  { command: "help", description: "Show commands and guide" },
+  { command: "cancel", description: "Cancel the current action" },
 ];

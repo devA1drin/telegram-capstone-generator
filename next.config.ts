@@ -2,7 +2,10 @@ import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
   poweredByHeader: false,
-  serverExternalPackages: ["@libsql/client", "libsql", "pg"],
+  serverExternalPackages: ["@libsql/client", "libsql", "pg", "@resvg/resvg-js", "@viz-js/viz"],
+  outputFileTracingIncludes: {
+    "/api/**": ["./assets/fonts/**"],
+  },
   agentRules: false,
   async headers() {
     return [

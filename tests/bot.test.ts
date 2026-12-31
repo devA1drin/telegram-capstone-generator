@@ -5,6 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 delete process.env.TURSO_DATABASE_URL;
+delete process.env.SUPABASE_DB_URL;
+delete process.env.SUPABASE_URL;
 process.env.COOLDOWN_SECONDS = "15";
 process.env.DAILY_AI_LIMIT = "20";
 
@@ -16,27 +18,41 @@ import type { Messenger, TelegramUpdate } from "../lib/telegram";
 import type { CapstoneInput, Chapter, Idea } from "../lib/types";
 
 const input: CapstoneInput = {
-  title: "Barangay Document Request System",
+  title: "BayanDocs: Barangay Document System",
   description: "Residents wait in long lines to request barangay certificates.",
   client: "Barangay Dolores, Taytay, Rizal",
   users: "Residents and barangay staff",
 };
 
 const chapter: Chapter = {
-  introduction: ["Introduction paragraph with <special> & characters."],
-  background: ["Background paragraph."],
-  generalProblem: "How can the system improve document requests?",
-  specificProblems: ["What problems exist?", "How can the system be designed?", "How effective is the system?"],
-  generalObjective: "The general objective of this study is to develop the system.",
-  specificObjectives: ["To identify existing problems.", "To design the system.", "To evaluate the system."],
-  significanceIntro: "This study will benefit the following:",
-  significance: [{ beneficiary: "Residents", details: "Residents can request documents online." }],
-  scope: ["The system covers document requests."],
-  limitations: ["The system requires an internet connection."],
-  terms: ["Alpha", "Beta", "Delta", "Gamma"].map((term) => ({
+  introduction: [
+    "Introduction paragraph with <special> & characters.",
+    "Philippine local government units face increasing demand for digital services.",
+    "Barangay Dolores needs a streamlined platform.",
+  ],
+  generalObjective: "The general objective of the project is to design and develop BayanDocs.",
+  specificObjectives: [
+    "Develop an online request and tracking portal for residents.",
+    "Assess the quality of the developed system using the Quality Assurance Test Plan at a 95% passing rate.",
+    "Determine the level of acceptability using ISO/IEC 25010 across all eight quality characteristics.",
+  ],
+  scope: ["The system covers online barangay document requests and approval workflows."],
+  userRoles: [
+    { role: "Admin", privileges: "Manages accounts, templates, and approvals." },
+    { role: "Resident", privileges: "Submits requests and tracks status." },
+  ],
+  limitations: ["Requires an active internet connection."],
+  significanceIntro: "This project is expected to benefit the following stakeholders:",
+  significance: [
+    { beneficiary: "Client Organization", details: "Streamlines barangay operations." },
+    { beneficiary: "Residents", details: "Request certificates without long queues." },
+    { beneficiary: "Project Team", details: "Applies full-stack skills to civic tech." },
+    { beneficiary: "Future Project Team", details: "Serves as a reference for future LGU systems." },
+  ],
+  termsIntro: "For a better understanding of the paper, the project team listed down terms:",
+  terms: ["Alpha", "Beta", "Delta", "Gamma", "ISO/IEC 25010", "Portal"].map((term) => ({
     term,
-    conceptual: "A general definition.",
-    operational: "The meaning used in this study.",
+    definition: "Operational definition for " + term + ".",
   })),
 };
 
@@ -66,8 +82,9 @@ function fixture(overrides: Parameters<typeof createBot>[0] = {}) {
       messages.push(chunk.html);
       buttons = keyboard?.flat().map((b) => b.callback_data) ?? buttons;
     },
-    async document(_chat, buffer, filename) {
+    async document(_chat, buffer, filename, _caption, keyboard) {
       documents.push({ filename, buffer });
+      if (keyboard) buttons = keyboard.flat().map((b) => b.callback_data);
     },
     async answer() {},
     async typing() {},
@@ -104,7 +121,7 @@ test("welcome, guided Chapter 1, Word delivery, and redownload", async () => {
   assert.match(f.messages[0], /Welcome to Capstone Idea Generator/);
   await f.send("/chapter1");
   await f.send("x");
-  assert.match(f.messages.at(-1)!, /more detail/);
+  assert.match(f.messages.at(-1)!, /between 4 and 120 characters/);
   await f.send("An incorrect initial title");
   await f.send("/back");
   for (const answer of Object.values(input)) await f.send(answer);
@@ -152,27 +169,25 @@ test("rate limits preserve input and failed generations refund quota", async () 
   assert.match(f.messages.at(-1)!, /quota/);
   assert.equal((await getState(123)).dailyCount, 0);
   fail = false;
-  await f.click("chapter:retry");
+  await updateState(123, (s) => { s.input = input; });
+  await f.click("gen:ch1");
   assert.equal(f.documents.length, 1);
-  await f.click("chapter:retry");
+  await f.click("gen:ch1");
   assert.match(f.messages.at(-1)!, /Please wait/);
   await updateState(123, (s) => { s.lastRequest = 0; });
   process.env.DAILY_AI_LIMIT = "1";
-  await f.click("chapter:retry");
-  assert.match(f.messages.at(-1)!, /daily generation limit/);
+  await f.click("gen:ch1");
+  assert.match(f.messages.at(-1)!, /today's generation limit/);
 });
 
-test("idea can be converted into Chapter 1", async () => {
+test("idea workspace opens Chapters submenu and generates Chapter 1", async () => {
   const f = fixture();
-  await f.send("/idea government");
-  const use = f.buttons().find((b) => b.startsWith("idea:use:"));
-  assert.ok(use);
-  await f.click(use!);
-  assert.match(f.messages.at(-1)!, /target client or beneficiary/);
+  await f.send("/random");
+  const chBtn = f.buttons().find((b) => b.startsWith("menu:chapters:"));
+  assert.ok(chBtn);
+  await f.click(chBtn!);
   await updateState(123, (s) => { s.lastRequest = 0; });
-  const suggested = f.buttons().find((b) => b.startsWith("client:use:"));
-  assert.ok(suggested);
-  await f.click(suggested!);
+  await f.click("gen:ch1");
   assert.equal(f.documents.length, 1);
   assert.deepEqual((await getState(123)).chapterInput, input);
 });
@@ -180,9 +195,10 @@ test("idea can be converted into Chapter 1", async () => {
 test("long content is split into safe Telegram messages without losing text", async () => {
   const long: Chapter = {
     ...chapter,
-    background: [
+    introduction: [
+      ...chapter.introduction,
       "Text with <tags> & emoji 😀 ".repeat(500),
-      "&😀".repeat(5000),
+      "&😀".repeat(2500),
     ],
   };
   const blocks = chapterBlocks(input, long);
@@ -197,7 +213,7 @@ test("long content is split into safe Telegram messages without losing text", as
   const normalize = (s: string) => s.replace(/\s+/g, "");
   assert.equal(normalize(chunks.map((c) => c.text).join("")), normalize(blocks.map(blockText).join("")));
   assert.ok(chunks.some((c) => c.html.includes("&lt;special&gt; &amp;")));
-  assert.equal(documentFilename("../../Hello / World"), "Chapter-1-Hello-World.docx");
+  assert.equal(documentFilename("../../Hello / World"), "hello-world-chapter1.docx");
   const doc = await buildDocx(input, chapter);
   assert.ok(doc.length > 1000);
 });
@@ -214,7 +230,7 @@ test("Gemini retries truncated responses and reports blocked content", async () 
     },
   });
   assert.equal(calls, 2);
-  assert.equal(result.generalProblem, chapter.generalProblem);
+  assert.equal(result.generalObjective, chapter.generalObjective);
   await assert.rejects(
     generateChapter(input, {
       retryDelayMs: 0,

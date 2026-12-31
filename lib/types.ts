@@ -7,16 +7,66 @@ export interface CapstoneInput {
 
 export interface Chapter {
   introduction: string[];
-  background: string[];
-  generalProblem: string;
-  specificProblems: string[];
+  /** Retained for backward compatibility with previously saved Chapter 1 drafts. */
+  background?: string[];
+  generalProblem?: string;
+  specificProblems?: string[];
   generalObjective: string;
   specificObjectives: string[];
+  scope: string[];
+  userRoles?: { role: string; privileges: string }[];
+  limitations: string[];
   significanceIntro: string;
   significance: { beneficiary: string; details: string }[];
-  scope: string[];
-  limitations: string[];
-  terms: { term: string; conceptual: string; operational: string }[];
+  termsIntro?: string;
+  terms: { term: string; conceptual?: string; operational?: string; definition?: string }[];
+}
+
+export interface Chapter2 {
+  citationNotice: string;
+  themes: { heading: string; paragraphs: string[] }[];
+  synthesis: string[];
+  conceptualFramework: {
+    intro: string;
+    inputs: string[];
+    processes: string[];
+    outputs: string[];
+    explanation: string;
+  };
+}
+
+export interface Chapter3 {
+  intro: string;
+  researchDesign: string[];
+  developmentFramework: {
+    model: string;
+    rationale: string[];
+    stages: { name: string; description: string }[];
+  };
+  locale: string[];
+  subjects: {
+    samplingMethod: string;
+    summary: string;
+    groups: { group: string; count: number; role: string }[];
+  };
+  instruments: {
+    qaTestPlan: string;
+    iso25010: string;
+    likertScale: { rating: number; range: string; interpretation: string }[];
+  };
+  statisticalTreatment: string[];
+  procedure: {
+    intro: string;
+    phases: { phase: string; timeframe: string; description: string }[];
+  };
+}
+
+export interface DefensePack {
+  options: { title: string; rationale: string }[];
+  recommendedIndex: number;
+  recommendedReason: string;
+  panelQuestions: { question: string; answer: string }[];
+  slides: { title: string; bullets: string[] }[];
 }
 
 export interface IdeaSelection {
@@ -32,6 +82,11 @@ export interface DatabaseColumn {
   references: string;
 }
 
+export interface DatabaseTable {
+  table: string;
+  columns: DatabaseColumn[];
+}
+
 export interface Idea extends CapstoneInput {
   sector: string;
   features: string[];
@@ -41,13 +96,90 @@ export interface Idea extends CapstoneInput {
   objectives?: string[];
   sdgs?: { number: number; relevance: string }[];
   chapterStarter?: string[];
-  database?: { table: string; columns: DatabaseColumn[] }[];
+  database?: DatabaseTable[];
+}
+
+export type FlowchartNodeType = "terminator" | "process" | "decision" | "io" | "database";
+
+export interface FlowchartSpec {
+  title: string;
+  nodes: { id: string; label: string; type: FlowchartNodeType }[];
+  edges: { from: string; to: string; label?: string }[];
+}
+
+export interface DfdContextSpec {
+  systemName: string;
+  entities: { id: string; name: string }[];
+  flows: { from: string; to: string; label: string }[];
+}
+
+export interface DfdLevel1Spec {
+  title: string;
+  entities: { id: string; name: string }[];
+  processes: { id: string; number: string; name: string }[];
+  stores: { id: string; code: string; name: string }[];
+  flows: { from: string; to: string; label: string }[];
+}
+
+export interface UseCaseSpec {
+  systemName: string;
+  actors: { id: string; name: string }[];
+  useCases: { id: string; name: string }[];
+  associations: { actorId: string; useCaseId: string }[];
+  relations: { from: string; to: string; kind: "include" | "extend" }[];
+}
+
+export interface ClassDiagramSpec {
+  classes: { name: string; attributes: string[]; methods: string[] }[];
+  relations: {
+    from: string;
+    to: string;
+    kind: "association" | "composition" | "aggregation" | "inheritance";
+    label?: string;
+    multiplicityFrom?: string;
+    multiplicityTo?: string;
+  }[];
+}
+
+export interface SequenceSpec {
+  title: string;
+  participants: string[];
+  steps: { from: string; to: string; message: string; kind: "sync" | "return" }[];
+}
+
+export type DiagramKind =
+  | "flowchart"
+  | "dfd0"
+  | "dfd1"
+  | "erd"
+  | "usecase"
+  | "class"
+  | "sequence";
+
+export interface DiagramSpecs {
+  flowchart?: FlowchartSpec;
+  dfd0?: DfdContextSpec;
+  dfd1?: DfdLevel1Spec;
+  erd?: DatabaseTable[];
+  usecase?: UseCaseSpec;
+  class?: ClassDiagramSpec;
+  sequence?: SequenceSpec;
 }
 
 export interface ChapterDraft {
   id: string;
   input: CapstoneInput;
+  target?: "chapter1" | "chapter2" | "chapter3" | "manuscript" | "defense";
 }
+
+export type AnalyticsFeature =
+  | "idea"
+  | "chapter1"
+  | "chapter2"
+  | "chapter3"
+  | "manuscript"
+  | "defense_pack"
+  | "diagrams";
 
 export interface UserState {
   step?: number;
@@ -56,6 +188,10 @@ export interface UserState {
   input?: CapstoneInput;
   chapter?: Chapter;
   chapterInput?: CapstoneInput;
+  chapter2?: Chapter2;
+  chapter3?: Chapter3;
+  defensePack?: DefensePack;
+  diagramSpecs?: DiagramSpecs;
   idea?: Idea & { id: string };
   lastSector?: string;
   lastSelection?: IdeaSelection;

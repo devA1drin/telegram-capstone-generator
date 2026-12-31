@@ -15,8 +15,7 @@ next-env.d.ts
 *.sqlite
 *.sqlite-*
 generated/
+samples-out/
 .DS_Store
 .vscode/
 .idea/
-.vercel
-.env*
