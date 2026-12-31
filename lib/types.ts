@@ -59,6 +59,8 @@ export interface Chapter3 {
     intro: string;
     phases: { phase: string; timeframe: string; description: string }[];
   };
+  /** Recommended technical requirements; filled from the idea's recommended stack when available. */
+  technicalRequirements?: RecommendedTechStack;
 }
 
 export interface DefensePack {
@@ -87,6 +89,23 @@ export interface DatabaseTable {
   columns: DatabaseColumn[];
 }
 
+export interface TechStackLayer {
+  layer: string;
+  recommendation: string;
+  reason: string;
+}
+
+export interface RecommendedTechStack {
+  /** The stack the user selected in step 3 (or "Random"). */
+  selectedStack?: string;
+  overview: string;
+  layers: TechStackLayer[];
+  developmentHardware: string[];
+  developmentSoftware: string[];
+  userHardware: string[];
+  userSoftware: string[];
+}
+
 export interface Idea extends CapstoneInput {
   sector: string;
   features: string[];
@@ -97,6 +116,9 @@ export interface Idea extends CapstoneInput {
   sdgs?: { number: number; relevance: string }[];
   chapterStarter?: string[];
   database?: DatabaseTable[];
+  /** One or two sentences describing the core problem, beneficiary, and technique; used for uniqueness checks. */
+  conceptSummary?: string;
+  recommendedStack?: RecommendedTechStack;
 }
 
 export type FlowchartNodeType = "terminator" | "process" | "decision" | "io" | "database";

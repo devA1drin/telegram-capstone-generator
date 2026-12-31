@@ -128,6 +128,7 @@ test("start and three-step navigation edit the same message", async () => {
   });
   assert.deepEqual(f.last().keyboard.flat().map((b) => b.text), [
     "Chapters (Ch 1–3)",
+    "Tech Stack",
     "Title Defense Pack",
     "Diagrams (PNG)",
     "Download .docx",

@@ -95,6 +95,7 @@ export function selectionSummary(selection: IdeaSelection): TelegramChunk {
 export function ideaHubKeyboard(ideaId: string): Keyboard {
   return [
     [{ text: "Chapters (Ch 1–3)", callback_data: `menu:chapters:${ideaId}` }],
+    [{ text: "Tech Stack", callback_data: `menu:stack:${ideaId}` }],
     [
       { text: "Title Defense Pack", callback_data: `menu:defense:${ideaId}` },
       { text: "Diagrams (PNG)", callback_data: `menu:diagrams:${ideaId}` },

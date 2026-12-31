@@ -2,6 +2,7 @@ import { Pool } from "pg";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { env } from "./config";
 import type { AnalyticsFeature } from "./types";
+import { countDuplicatesPrevented } from "./uniqueness";
 
 export interface ProfileInput {
   userId: number;
@@ -30,6 +31,8 @@ export interface DashboardMetrics {
   active7d: number;
   totalGenerations: number;
   totalErrors: number;
+  duplicatesPrevented: number;
+  registeredIdeas: number;
   dailySeries: { date: string; label: string; count: number }[];
   byFeature: { feature: string; count: number }[];
   topIndustries: { name: string; count: number }[];
@@ -99,7 +102,7 @@ interface MemEvent {
   id: number;
   user_id: number;
   feature: AnalyticsFeature;
-  status: "success" | "error";
+  status: "success" | "ok" | "error";
   title: string | null;
   industry: string | null;
   project_type: string | null;
@@ -118,6 +121,7 @@ let pgPool: Pool | null = null;
 let supaClient: SupabaseClient | null = null;
 
 function getSupabaseApi(): SupabaseClient | null {
+  if (process.env.NODE_TEST_CONTEXT) return null;
   const url = env("SUPABASE_URL");
   const key = env("SUPABASE_SERVICE_ROLE_KEY");
   if (!url || !key) return null;
@@ -130,6 +134,7 @@ function getSupabaseApi(): SupabaseClient | null {
 }
 
 function getPgPool(): Pool | null {
+  if (process.env.NODE_TEST_CONTEXT) return null;
   const dbUrl = env("SUPABASE_DB_URL");
   if (!dbUrl) return null;
   if (!pgPool) {
@@ -196,7 +201,8 @@ export async function recordEvent(input: EventInput): Promise<void> {
   const row = {
     user_id: input.userId,
     feature: input.feature,
-    status: input.status,
+    // The capstone_events.status check constraint allows 'ok' and 'error'.
+    status: (input.status === "success" ? "ok" : "error") as "ok" | "error",
     title: input.title ? input.title.slice(0, 160) : null,
     industry: input.industry ? input.industry.slice(0, 80) : null,
     project_type: input.projectType ? input.projectType.slice(0, 80) : null,
@@ -295,7 +301,7 @@ function aggregateEvents(
     if (dayKey === todayKey) activeTodaySet.add(uid);
     if (ts >= cutoff7d) active7dSet.add(uid);
 
-    if (ev.status === "success") {
+    if ((ev.status === "ok" || (ev.status as string) === "success")) {
       totalGenerations++;
       if (dailyMap.has(dayKey)) dailyMap.set(dayKey, (dailyMap.get(dayKey) ?? 0) + 1);
       featureCounts.set(ev.feature, (featureCounts.get(ev.feature) ?? 0) + 1);
@@ -324,7 +330,7 @@ function aggregateEvents(
   );
 
   const recentGenerations = sortedEvents
-    .filter((e) => e.status === "success")
+    .filter((e) => (e.status === "ok" || (e.status as string) === "success"))
     .slice(0, 25)
     .map((e) => {
       const p = profileMap.get(Number(e.user_id));
@@ -362,6 +368,8 @@ function aggregateEvents(
     active7d: active7dSet.size,
     totalGenerations,
     totalErrors,
+    duplicatesPrevented: 0,
+    registeredIdeas: 0,
     dailySeries: days.map((d) => ({ ...d, count: dailyMap.get(d.date) ?? 0 })),
     byFeature: [...featureCounts.entries()].map(([feature, count]) => ({ feature, count })),
     topIndustries: topList(industryCounts),
@@ -372,7 +380,7 @@ function aggregateEvents(
   };
 }
 
-export async function getDashboardMetrics(): Promise<DashboardMetrics> {
+async function loadDashboardMetrics(): Promise<DashboardMetrics> {
   const api = getSupabaseApi();
   if (api) {
     const [profilesRes, eventsRes] = await Promise.all([
@@ -407,4 +415,32 @@ export async function getDashboardMetrics(): Promise<DashboardMetrics> {
   }
 
   return aggregateEvents("memory", [...memProfiles.values()], memEvents);
+}
+
+async function countRegisteredIdeas(): Promise<number> {
+  try {
+    const api = getSupabaseApi();
+    if (api) {
+      const { count, error } = await api.from("capstone_ideas").select("id", { count: "exact", head: true });
+      if (error) throw new Error(error.message);
+      return count ?? 0;
+    }
+    const p = getPgPool();
+    if (p) {
+      const res = await p.query<{ n: string }>("SELECT count(*)::text AS n FROM public.capstone_ideas");
+      return Number(res.rows[0]?.n ?? 0);
+    }
+  } catch (error) {
+    console.warn("Idea registry count skipped:", error instanceof Error ? error.message : String(error));
+  }
+  return 0;
+}
+
+export async function getDashboardMetrics(): Promise<DashboardMetrics> {
+  const [metrics, duplicatesPrevented, registeredIdeas] = await Promise.all([
+    loadDashboardMetrics(),
+    countDuplicatesPrevented(),
+    countRegisteredIdeas(),
+  ]);
+  return { ...metrics, duplicatesPrevented, registeredIdeas };
 }

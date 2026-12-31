@@ -40,6 +40,7 @@ import {
   documentFilename,
   escapeHtml,
   ideaBlocks,
+  techStackBlocks,
   sanitizeFilename,
   type EmbeddedDiagram,
   type TelegramChunk,
@@ -56,6 +57,11 @@ import {
   GenerationError,
   userErrorMessage,
 } from "./generator";
+import {
+  conceptText,
+  generateUniqueIdea,
+  saveIdeaToRegistry,
+} from "./uniqueness";
 import { getState, updateState } from "./store";
 import {
   messenger as defaultMessenger,
@@ -129,6 +135,7 @@ export interface BotDependencies {
   chapter3?: typeof generateChapter3;
   defense?: typeof generateDefensePack;
   idea?: typeof generateIdea;
+  uniqueIdea?: typeof generateUniqueIdea;
   flowDfd?: typeof generateFlowAndDfd;
   uml?: typeof generateUmlSpecs;
   erd?: typeof generateErdTables;
@@ -184,7 +191,8 @@ export function createBot(deps: BotDependencies = {}) {
   const genCh2 = deps.chapter2 ?? generateChapter2;
   const genCh3 = deps.chapter3 ?? generateChapter3;
   const genDef = deps.defense ?? generateDefensePack;
-  const genIdea = deps.idea ?? generateIdea;
+  const genIdea = deps.idea;
+  const genUnique = deps.uniqueIdea ?? generateUniqueIdea;
   const genFlowDfd = deps.flowDfd ?? generateFlowAndDfd;
   const genUml = deps.uml ?? generateUmlSpecs;
   const genErd = deps.erd ?? generateErdTables;
@@ -326,7 +334,22 @@ export function createBot(deps: BotDependencies = {}) {
     await showView(chatId, messageId, selectionSummary(selection));
     await runWithTracking(userId, chatId, "idea", { selection }, async (signal) => {
       const state = await getState(userId);
-      const idea = await genIdea(selection.industry, state.recentTitles, { selection, signal });
+      const result = genIdea
+        ? { idea: await genIdea(selection.industry, state.recentTitles, { selection, signal }), embedding: null, duplicatesPrevented: 0 }
+        : await genUnique(selection.industry, state.recentTitles, { selection, signal, userId });
+      const idea = result.idea;
+      if (result.duplicatesPrevented > 0) {
+        console.info(`Uniqueness check regenerated ${result.duplicatesPrevented} duplicate candidate(s)`);
+      }
+      await saveIdeaToRegistry({
+        userId,
+        title: idea.title,
+        concept: conceptText(idea),
+        industry: idea.sector || selection.industry,
+        projectType: idea.projectType || selection.projectType,
+        techStack: selection.techStack,
+        embedding: result.embedding,
+      });
       const ideaId = randomUUID().slice(0, 8);
       await updateState(userId, (s) => {
         s.step = undefined;
@@ -448,7 +471,10 @@ export function createBot(deps: BotDependencies = {}) {
       ),
     );
     await runWithTracking(userId, chatId, "chapter3", { title: input.title }, async (signal) => {
-      const ch3 = await genCh3(input, { signal });
+      const ch3 = await genCh3(input, { signal, preferredStack: state.lastSelection?.techStack });
+      if (state.idea?.recommendedStack && state.idea.title === input.title) {
+        ch3.technicalRequirements = state.idea.recommendedStack;
+      }
       let ideaId: string | undefined;
       await updateState(userId, (s) => {
         s.chapterInput = input;
@@ -673,6 +699,9 @@ export function createBot(deps: BotDependencies = {}) {
         ensureErd(cur, input, signal),
       ]);
 
+      if (cur.idea?.recommendedStack && cur.idea.title === input.title) {
+        ch3.technicalRequirements = cur.idea.recommendedStack;
+      }
       await updateState(userId, (s) => {
         s.chapterInput = input;
         s.chapter = ch1;
@@ -967,6 +996,31 @@ export function createBot(deps: BotDependencies = {}) {
       return;
     }
 
+    if (data.startsWith("menu:stack")) {
+      const stack = state.idea?.recommendedStack;
+      const back: Keyboard = [
+        [
+          ...(state.idea?.id ? [{ text: "← Back to Project", callback_data: "menu:hub:" + state.idea.id }] : []),
+          { text: "Main Menu", callback_data: "idea:menu" },
+        ],
+      ];
+      if (!stack) {
+        await showView(
+          chatId,
+          messageId,
+          view("<b>Recommended Tech Stack</b>\n\nNo tech stack recommendation is saved for the current project. Generate a new idea to get one."),
+          back,
+        );
+        return;
+      }
+      const blocks = [
+        { kind: "title" as const, text: state.idea?.title ?? "Recommended Tech Stack" },
+        ...techStackBlocks(stack),
+      ];
+      await sendChunks(chatId, chunkBlocks(blocks), back);
+      return;
+    }
+
     if (data.startsWith("menu:diagrams")) {
       const input = resolveInput(state);
       if (!input) {
@@ -1032,6 +1086,9 @@ export function createBot(deps: BotDependencies = {}) {
     }
     if (data === "dl:ch3") {
       const input = resolveInput(state);
+      if (input && state.chapter3 && !state.chapter3.technicalRequirements && state.idea?.recommendedStack && state.idea.title === input.title) {
+        state.chapter3.technicalRequirements = state.idea.recommendedStack;
+      }
       if (input && state.chapter3) {
         const docx = await buildChapter3Docx(input, state.chapter3);
         await tg.document(chatId, docx, documentFilename(input.title, "chapter3"), "Chapter 3 (Word) — " + input.title);

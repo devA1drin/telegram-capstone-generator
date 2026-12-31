@@ -16,6 +16,7 @@ import {
   WidthType,
 } from "docx";
 import type {
+  RecommendedTechStack,
   CapstoneInput,
   Chapter,
   Chapter2,
@@ -194,6 +195,7 @@ export function chapter3Blocks(input: CapstoneInput, chapter3: Chapter3): Block[
     ...chapter3.developmentFramework.stages.map(
       (stage): Block => ({ kind: "labeled", label: stage.name, text: stage.description }),
     ),
+    ...(chapter3.technicalRequirements ? techStackBlocks(chapter3.technicalRequirements) : []),
     { kind: "subheading", text: "Locale of the Project" },
     ...chapter3.locale.map((text): Block => ({ kind: "paragraph", text })),
     { kind: "subheading", text: "Subject of the Project" },
@@ -264,6 +266,56 @@ export function defensePackBlocks(input: CapstoneInput, pack: DefensePack): Bloc
   return blocks;
 }
 
+
+export function techStackBlocks(stack: RecommendedTechStack, includeHeading = true): Block[] {
+  const blocks: Block[] = [];
+  if (includeHeading) blocks.push({ kind: "subheading", text: "Recommended Tech Stack" });
+  else blocks.push({ kind: "subheading", text: "Recommended Tech Stack by Layer" });
+  if (stack.selectedStack && stack.selectedStack !== "Random") {
+    blocks.push({ kind: "labeled", label: "Your Selected Stack", text: stack.selectedStack });
+  }
+  blocks.push({ kind: "paragraph", text: stack.overview });
+  for (const layer of stack.layers) {
+    blocks.push({ kind: "labeled", label: layer.layer, text: `${layer.recommendation} — ${layer.reason}` });
+  }
+  blocks.push(
+    { kind: "subheading", text: "Hardware & Software Requirements" },
+    { kind: "paragraph", text: "Development (minimum):" },
+    ...stack.developmentHardware.map((t): Block => ({ kind: "bullet", text: t })),
+    ...stack.developmentSoftware.map((t): Block => ({ kind: "bullet", text: t })),
+    { kind: "paragraph", text: "End users (minimum):" },
+    ...stack.userHardware.map((t): Block => ({ kind: "bullet", text: t })),
+    ...stack.userSoftware.map((t): Block => ({ kind: "bullet", text: t })),
+  );
+  return blocks;
+}
+
+function techStackDocChildren(stack: RecommendedTechStack): (Paragraph | Table)[] {
+  const out: (Paragraph | Table)[] = [
+    sectionHeading("Technical Requirements: Recommended Tech Stack"),
+  ];
+  if (stack.selectedStack && stack.selectedStack !== "Random") {
+    out.push(labeledParagraph("Selected Tech Stack", stack.selectedStack));
+  }
+  out.push(
+    bodyParagraph(stack.overview),
+    simpleTable(
+      ["Layer", "Recommended Technology", "Reason"],
+      stack.layers.map((l) => [l.layer, l.recommendation, l.reason]),
+    ),
+    new Paragraph({
+      alignment: AlignmentType.CENTER,
+      spacing: { before: 100, after: 200 },
+      children: [run("Table. Recommended Technology Stack by Layer", { italics: true, size: 22 })],
+    }),
+    labeledParagraph("Development Hardware (Minimum)", stack.developmentHardware.join("; ")),
+    labeledParagraph("Development Software", stack.developmentSoftware.join("; ")),
+    labeledParagraph("End-User Hardware (Minimum)", stack.userHardware.join("; ")),
+    labeledParagraph("End-User Software", stack.userSoftware.join("; ")),
+  );
+  return out;
+}
+
 export function ideaBlocks(idea: Idea): Block[] {
   const blocks: Block[] = [
     { kind: "title", text: idea.title },
@@ -291,6 +343,10 @@ export function ideaBlocks(idea: Idea): Block[] {
     { kind: "subheading", text: "Suggested Tech Stack" },
     { kind: "paragraph", text: idea.technologies.join(", ") },
   ];
+
+  if (idea.recommendedStack) {
+    blocks.push(...techStackBlocks(idea.recommendedStack, false));
+  }
 
   if (idea.sdgs?.length) {
     blocks.push(
@@ -679,6 +735,7 @@ function chapter3DocChildren(chapter3: Chapter3, pageBreak: boolean): (Paragraph
     labeledParagraph("Selected Framework", chapter3.developmentFramework.model),
     ...chapter3.developmentFramework.rationale.map((p) => bodyParagraph(p)),
     ...chapter3.developmentFramework.stages.map((s) => labeledParagraph(s.name, s.description)),
+    ...(chapter3.technicalRequirements ? techStackDocChildren(chapter3.technicalRequirements) : []),
     sectionHeading("Locale of the Project"),
     ...chapter3.locale.map((p) => bodyParagraph(p)),
     sectionHeading("Subject of the Project"),

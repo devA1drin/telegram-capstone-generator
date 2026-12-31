@@ -135,6 +135,8 @@ export function AdminClient({
             <KpiCard label="Active Last 7 Days" value={metrics.active7d} />
             <KpiCard label="Successful Generations" value={metrics.totalGenerations} />
             <KpiCard label="Errors / Failures" value={metrics.totalErrors} accent={metrics.totalErrors > 0 ? "#B91C1C" : undefined} />
+            <KpiCard label="Duplicates Prevented" value={metrics.duplicatesPrevented ?? 0} />
+            <KpiCard label="Registered Unique Ideas" value={metrics.registeredIdeas ?? 0} />
           </section>
 
           <section style={styles.twoCol}>

@@ -38,6 +38,18 @@ export function isShortPunchyTitle(title: string): boolean {
   return words.length >= 2 && words.length <= 9;
 }
 
+const techStackSchema: Schema = obj({
+  overview: str,
+  layers: {
+    type: "array",
+    items: obj({ layer: str, recommendation: str, reason: str }),
+  },
+  developmentHardware: list,
+  developmentSoftware: list,
+  userHardware: list,
+  userSoftware: list,
+});
+
 export const chapterSchema = obj({
   introduction: list,
   generalObjective: str,
@@ -120,6 +132,7 @@ export const chapter3Schema = obj({
       items: obj({ phase: str, timeframe: str, description: str }),
     },
   }),
+  technicalRequirements: techStackSchema,
 });
 
 export const defensePackSchema = obj({
@@ -175,6 +188,8 @@ const ideaSchema = obj({
     type: "array",
     items: databaseTableSchema,
   },
+  conceptSummary: str,
+  recommendedStack: techStackSchema,
 });
 
 const erdOnlySchema = obj({
@@ -392,11 +407,22 @@ const defaultRequester: JsonRequester = async ({ model, prompt, schema, signal }
   };
 };
 
+export interface AvoidIdea {
+  title: string;
+  concept: string;
+}
+
 export interface GenerateOptions {
   selection?: IdeaSelection;
   signal?: AbortSignal;
   request?: JsonRequester;
   retryDelayMs?: number;
+  /** Ideas (global + this user's) the new idea must not resemble in title or concept. */
+  avoid?: AvoidIdea[];
+  /** Diversity hint, e.g. a problem angle / beneficiary / technique to explore. */
+  diversityHint?: string;
+  /** Preferred stack chosen by the user, passed to Chapter 3 technical requirements. */
+  preferredStack?: string;
 }
 
 async function generateJson<T>(
@@ -648,6 +674,8 @@ Requirements:
     2. Documentation and Prototype Design (Months 3–5)
     3. System Development and Initial Testing (Months 6–8)
     4. Acceptance, Finalization, and Completion (Months 9–10)
+- technicalRequirements: concrete recommendations by layer for building this project${options.preferredStack && options.preferredStack !== "Random" ? `, based on the chosen stack "${options.preferredStack}"` : ""}.
+${TECH_STACK_RULES}
 
 Do not add Markdown formatting inside field values.`;
 
@@ -698,6 +726,17 @@ Do not add Markdown formatting inside field values.`;
   );
 }
 
+const TECH_STACK_RULES = `Recommended Tech Stack rules:
+- Respect the user's selected tech stack. If it is "Random", choose a fitting stack that students can realistically learn and that is free or low-cost (open-source, free tiers).
+- layers: one entry per applicable layer, in this order: Frontend, Backend, Database, AI/ML (only if the project uses AI/ML), Mobile/IoT Hardware (only if the project type needs a mobile app or hardware), Hosting/Deployment, Tools (version control, design, testing).
+  Each entry: layer (the layer name), recommendation (specific technologies, e.g. "Next.js 15 with TypeScript and Tailwind CSS"), reason (one short sentence).
+  Always include Frontend, Backend, Database, Hosting/Deployment, and Tools. If the selected project type is "Web + Mobile" or "Mobile App", include a Mobile layer.
+- developmentHardware: 3 to 5 minimum developer machine specs (CPU, RAM, storage, plus devices/sensors if IoT).
+- developmentSoftware: 3 to 6 required software/tools for development (OS, IDE, runtime, database tool, browser).
+- userHardware: 2 to 4 minimum specs for end-user devices.
+- userSoftware: 2 to 4 software requirements for end users (browser, OS version, messaging app if relevant).
+- overview: one or two sentences explaining why this stack fits the project and the students' budget.`;
+
 export async function generateIdea(
   sector: string,
   recentTitles: string[] = [],
@@ -708,20 +747,28 @@ export async function generateIdea(
     projectType: "Random",
     techStack: "Random",
   };
+  const avoid = (options.avoid ?? []).slice(0, 40);
   const prompt = `Propose one practical, ambitious, original capstone project for Philippine BSIT or BSCS students that can be completed in one academic year. Industry may also be a custom topic.
 
 Selections (JSON): ${JSON.stringify(selection)}
 Follow every selection that is not "Random". For "Random", choose a suitable value that is compatible with the other selections.
-Avoid repeating or closely resembling these previous titles: ${JSON.stringify(recentTitles.slice(-10))}
+Avoid repeating or closely resembling these previous titles: ${JSON.stringify(recentTitles.slice(-12))}
+
+UNIQUENESS RULE (unique title AND unique concept):
+- The new idea must be genuinely different from every idea below, not just renamed. A different brand name for the same problem, beneficiary, and core technique counts as a duplicate.
+- Do NOT reuse the same core problem + beneficiary + core technique combination as any listed idea.
+${avoid.length ? "Already generated ideas to avoid (title — concept):\n" + avoid.map((a, i) => `${i + 1}. ${a.title} — ${a.concept}`).join("\n") : "No previously generated ideas were supplied."}
+${options.diversityHint ? "Diversity direction for this idea: " + options.diversityHint : "Pick a fresh problem angle, beneficiary, and core technique."}
 
 CRITICAL TITLE RULE ("Small Title, Big Concept"):
 - title MUST be SHORT and PUNCHY: strictly 3 to 8 words (maximum 85 characters).
 - Format it as a memorable brand-like system name plus a concise descriptor, e.g. "AgriSense: Smart Crop Advisory System" or "MedTrack: Clinic Queue Management Platform".
 - Even though the title is short, the concept, description, features, and schema must be substantial and capstone-worthy.
 
-Keep the whole response concise, around 900 to 1,300 words. Return:
+Keep the whole response concise, around 1,000 to 1,500 words. Return:
 - title: 3 to 8 words, brand-like name + brief descriptor.
 - description: 2 to 3 sentences describing the problem and the substantial proposed system.
+- conceptSummary: 1 to 2 sentences naming the specific beneficiary, the specific problem, and the core technique or approach (used to detect duplicate concepts).
 - client: a type of client or beneficiary and a plausible Philippine location. Do not claim an actual partnership.
 - users: the main user groups, separated by commas.
 - sector: the chosen industry or sector.
@@ -729,7 +776,9 @@ Keep the whole response concise, around 900 to 1,300 words. Return:
 - problems: 2 to 3 specific problem statements.
 - objectives: 3 specific objectives, each beginning with "To".
 - features: 4 to 5 key features.
-- technologies: 2 to 5 suggested technologies, matching the selected tech stack.
+- technologies: 2 to 5 suggested technologies, matching the selected tech stack and the recommendedStack.
+- recommendedStack: concrete recommendations by layer.
+${TECH_STACK_RULES}
 - sdgs: 2 to 3 relevant United Nations Sustainable Development Goals. Give the official SDG number (1 to 17) and one sentence explaining why the project supports it.
 - chapterStarter: 2 paragraphs that can open Chapter 1 of the proposal, ending with the proposed system.
 - database: a relational schema in Third Normal Form with 4 to 6 tables.
@@ -740,15 +789,18 @@ Keep the whole response concise, around 900 to 1,300 words. Return:
   Set references to "table_name.column_name" if the column is a foreign key, otherwise set it to "none".
   Every foreign key must refer to a primary key in this schema.
   Use about 3 to 6 columns per table.`;
-  return generateJson<Idea>(
+  const idea = await generateJson<Idea>(
     prompt,
     ideaSchema,
     options,
     (idea) =>
       isShortPunchyTitle(idea.title) &&
       Boolean(idea.database && validDatabase(idea.database)) &&
-      new Set(idea.sdgs?.map((sdg) => sdg.number)).size === idea.sdgs?.length,
+      new Set(idea.sdgs?.map((sdg) => sdg.number)).size === idea.sdgs?.length &&
+      (idea.recommendedStack?.layers.length ?? 0) >= 5,
   );
+  if (idea.recommendedStack) idea.recommendedStack.selectedStack = selection.techStack;
+  return idea;
 }
 
 export async function generateErdTables(
